@@ -453,6 +453,13 @@ body.is-dragging,body.is-dragging *{cursor:grabbing!important;user-select:none;-
 .hrow .hsp{font-weight:400;text-decoration:none;color:var(--ink-2)}
 .hrow .hsp:hover{text-decoration:underline}
 .hrow .swatch{align-self:flex-start;margin-top:8px}
+.cons{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:8px;font-size:15px;line-height:1.45;color:var(--ink-2)}
+.cons b{color:var(--ink);font-weight:600}
+.btn.danger.solid{background:var(--accent);border-color:var(--accent);color:#fff}
+#st-like:empty,#st-fits:empty,#st-warn:empty,#sp-warn:empty,#pp-warn:empty,#st-who:empty,#pp-who:empty{display:none}
+.checks.wide label,#st-sharewrap label,#st-fixwrap label,#pp-heldwrap label,#ev-shiftwrap label,.cons ~ .checks label{white-space:normal;border-radius:12px;align-items:flex-start;padding:9px 12px;line-height:1.4}
+.checks.wide input,#st-sharewrap input,#st-fixwrap input,#pp-heldwrap input,#ev-shiftwrap input,.cons ~ .checks input{margin-top:3px;flex:none}
+.save-note{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(84px + env(safe-area-inset-bottom,0px));z-index:55;background:var(--warn-soft);color:var(--warn);border-radius:999px;padding:7px 14px;font-size:13.5px;font-weight:600;box-shadow:var(--shadow-sm);max-width:calc(100vw - 32px)}
 .tag-dec{font-size:12.5px;font-weight:600;color:var(--warn);background:var(--warn-soft);padding:2px 9px;border-radius:999px;white-space:nowrap;flex:none}
 .prow .when.soon{color:var(--ok);font-weight:600}
 .prow .swatch{align-self:flex-start;margin-top:8px}
@@ -662,6 +669,7 @@ details.pastlist .list{background:var(--sunk);box-shadow:none}
 <div id="drawerRoot"></div>
 <div id="modalRoot"></div>
 <div id="toastRoot"></div>
+<div id="saveNote" class="save-note" role="status" hidden></div>
 <div id="loginRoot"></div>
 <div class="drag-tip" id="dragTip" hidden></div>
 
@@ -695,11 +703,15 @@ const DOW = ["Su","Mo","Tu","We","Th","Fr","Sa"];
 const fmt = s => { if (!s) return ""; const d = parse(s); return `${MON[d.getUTCMonth()]} ${d.getUTCDate()}`; };
 const fmtY = s => fmt(s) + (s && s.slice(0, 4) !== TODAY.slice(0, 4) ? " " + s.slice(0, 4) : "");
 const validDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s || "");
+// Dates typed by hand in the sheet: 1/4/2027 is read as 2027-01-04
+const isoDate = s => { s = String(s || "").trim(); const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s); if (m) return `${m[3]}-${pad(m[1])}-${pad(m[2])}`; const k = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:T.*)?$/.exec(s); return k ? `${k[1]}-${pad(k[2])}-${pad(k[3])}` : s; };
+const FAR = "9999-12-31";
+const overlap = (aS, aE, bS, bE) => aS < (bE || FAR) && bS < (aE || FAR);
 
 /* ---------- helpers ---------- */
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const $ = s => document.querySelector(s);
-const num = (v, d = 0) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
+const num = (v, d = 0) => { if (v === "" || v === null || v === undefined) return d; const n = Number(v); return Number.isFinite(n) ? n : d; };
 const hrs = h => `${Math.round(num(h) * 10) / 10} h`;
 const hasNum = v => v !== "" && v !== null && v !== undefined && Number.isFinite(Number(v));
 const ft = v => num(v) === 0 ? "in the space" : `${Math.round(num(v))} ft`;
@@ -720,14 +732,24 @@ const S = {
 };
 const D = () => S.demo ? S.demoData : S.real;
 const space = id => D().spaces.find(s => s.id === id);
+// A deleted space that people have stayed in is kept in the sheet, marked removed, so their history still says where they slept.
+const isGone = sp => !sp || sp.condition === "removed";
+const liveSpaces = () => D().spaces.filter(sp => !isGone(sp));
+const holdSpace = () => liveSpaces().find(isHold);
+const liveWork = () => D().work.filter(w => !isGone(space(w.spaceId)));
 const writable = () => S.demo || (S.canWrite && !S.stale);
 
 /* ---------- derived ---------- */
-const activeStays = () => D().stays.filter(s => s.status !== "cancelled" && validDate(s.start));
-const staysFor = id => activeStays().filter(s => s.spaceId === id);
+const activeStays = () => PX().active;
+// Where a stay counts: its space, or "Needs a space" when that space no longer exists
+function spaceOf(st){
+  const sp = st && space(st.spaceId);
+  if (sp && (!isGone(sp) || (st.end && st.end <= TODAY))) return sp;
+  return holdSpace() || sp || null;
+}
+const staysFor = id => PX().bySpace.get(id) || [];
 const covers = (st, day) => st.start <= day && (!st.end || day < st.end);
 const heads = st => Math.max(1, num(st.headcount, 1));
-const loadOn = (id, day) => staysFor(id).filter(st => covers(st, day)).reduce((a, st) => a + heads(st), 0);
 const maxOf = sp => Math.max(num(sp.maxOcc), num(sp.idealOcc), 0);
 const kindOf = sp => sp && (sp.kind === "shared" || sp.kind === "lastResort") ? sp.kind : "regular";
 const isLast = sp => kindOf(sp) === "lastResort";
@@ -738,54 +760,65 @@ function blocksFor(id){
 }
 const notReadyOn = (sp, d) => !USABLE.has(sp.condition) && !(validDate(sp.readyBy) && d >= sp.readyBy);
 const blockedOn = (sp, d) => blocksFor(sp.id).some(b => b.start <= d && d < b.end);
-// A party is people booked together: a couple or a family share a party id; anyone else is their own party.
-const partyKey = st => st.party || st.id;
-const partyCount = list => new Set(list.map(partyKey)).size;
+// A party is people booked together: a couple or a family share a party id. Two stays of the same person are never two parties.
+const personKey = st => { const p = personOfStay(st); return p ? p.id : "s:" + st.id; };
+function partyCount(list){
+  let g = [];
+  for (const st of list){
+    const keys = ["p:" + personKey(st)]; if (st.party) keys.push("y:" + st.party);
+    const hit = g.filter(x => keys.some(k => x.has(k)));
+    g = g.filter(x => !hit.includes(x)); g.push(new Set([...keys, ...hit.flatMap(x => [...x])]));
+  }
+  return g.length;
+}
+// Heads in a list of stays, counting each person once even if they hold two spaces
+const peopleIn = list => { const m = new Map(); list.forEach(x => { const k = personKey(x); m.set(k, Math.max(m.get(k) || 0, heads(x))); }); return [...m.values()].reduce((a, n) => a + n, 0); };
+const onLandOn = d => peopleIn(activeStays().filter(x => covers(x, d)));
 const joinNames = names => names.length <= 1 ? (names[0] || "") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
-const splitNames = s => String(s || "").split(/\s*(?:,|&|\+|\band\b)\s*/i).map(x => x.trim()).filter(Boolean);
-function partiesOn(sp, d, excludeId){
-  const ex = excludeId ? D().stays.find(x => x.id === excludeId) : null;
-  return staysFor(sp.id).filter(x => x.id !== excludeId && !(ex && ex.party && x.party === ex.party) && covers(x, d));
+const splitNames = s => { const seen = new Set(); return String(s || "").split(/\s*(?:,|&|\+|\band\b)\s*/i).map(x => x.trim()).filter(x => x && !seen.has(norm(x)) && seen.add(norm(x))); };
+// Who else is there: ex leaves out the stay being edited, the people booked with it, and that person's other stays
+function partiesOn(sp, d, ex){
+  return staysFor(sp.id).filter(x => covers(x, d) && !(ex && (x.id === ex.id || (ex.party && x.party === ex.party) || (ex.people && ex.people.has(personKey(x))))));
 }
-// One party per space. A party is one booking (a person, a couple). Shared spaces take several parties up to their number of sites.
-// Last-resort spaces (the Dream Temple) can hold several people from different bookings, up to their most-at-once.
-const peopleIn = list => list.reduce((a, x) => a + heads(x), 0);
-function roomOn(sp, d, people = 1, excludeId){
-  if (isRes(sp) || isHold(sp) || notReadyOn(sp, d) || blockedOn(sp, d)) return false;
-  const others = partiesOn(sp, d, excludeId);
-  if (isShared(sp)) return partyCount(others) < Math.max(1, maxOf(sp));
-  if (isLast(sp)) return peopleIn(others) + people <= Math.max(1, maxOf(sp));
-  return !others.length && people <= Math.max(1, maxOf(sp));
+const exOf = st => ({ id: st.id, party: st.party || "", people: new Set([personKey(st)]) });
+const capOf = sp => isRes(sp) || isHold(sp) ? 0 : maxOf(sp); // 0 = no set limit
+function roomOn(sp, d, people = 1, ex){
+  if (isGone(sp) || isRes(sp) || isHold(sp) || notReadyOn(sp, d) || blockedOn(sp, d)) return false;
+  const others = partiesOn(sp, d, ex), max = Math.max(1, maxOf(sp));
+  if (isShared(sp)) return partyCount(others) < max;
+  if (isLast(sp)) return peopleIn(others) + people <= max;
+  return !others.length && people <= max;
 }
-const freeOn = (sp, d, excludeId) => roomOn(sp, d, 1, excludeId) ? 1 : 0;
-function fitFor(sp, from, to, people, excludeId){
+function fitFor(sp, from, to, people, ex){
   const n = diff(from, to); let ok = 0;
-  for (let i = 0; i < n; i++) if (roomOn(sp, addDays(from, i), people, excludeId)) ok++;
+  for (let i = 0; i < n; i++) if (roomOn(sp, addDays(from, i), people, ex)) ok++;
   return { ok, n };
 }
-// Nights where a space holds more than it should: two parties in a one-party space, too many tents, or people during a repair closure
-function clashDays(sp, from = TODAY, days = 120){
-  if (isRes(sp) || isHold(sp)) return [];
-  const sts = staysFor(sp.id), bl = blocksFor(sp.id), out = [];
-  if (!sts.length) return out;
-  for (let i = 0; i < days; i++){
-    const d = addDays(from, i), here = sts.filter(st => covers(st, d));
-    if (!here.length) continue;
-    const blocked = bl.some(b => b.start <= d && d < b.end);
-    const tooMany = isShared(sp) ? partyCount(here) > Math.max(1, maxOf(sp)) : isLast(sp) ? peopleIn(here) > Math.max(1, maxOf(sp)) : partyCount(here) > 1;
-    if (blocked || tooMany) out.push(d);
-  }
+// What is wrong in a space on one night, if anything
+const ISSUE = { closed: "Closed for repairs while booked", double: "Double booked", full: "Too many people" };
+function issueOn(sp, here, d){
+  if (!here.length || isRes(sp) || isHold(sp)) return "";
+  if (blockedOn(sp, d)) return "closed";
+  const max = Math.max(1, maxOf(sp));
+  if (isShared(sp)) return partyCount(here) > max ? "full" : "";
+  if (!isLast(sp) && partyCount(here) > 1) return "double";
+  return capOf(sp) && peopleIn(here) > max ? "full" : "";
+}
+function issuesIn(sp, from = TODAY, days = 120){
+  const sts = staysFor(sp.id), out = [];
+  if (!sts.length || isRes(sp) || isHold(sp)) return out;
+  for (let i = 0; i < days; i++){ const d = addDays(from, i), why = issueOn(sp, sts.filter(st => covers(st, d)), d); if (why) out.push({ d, why }); }
   return out;
 }
-const overbookedDays = clashDays;
 function statusOf(sp){
-  const here = staysFor(sp.id).filter(x => covers(x, TODAY)), load = here.reduce((a, x) => a + heads(x), 0);
+  const here = staysFor(sp.id).filter(x => covers(x, TODAY)), load = peopleIn(here), why = issueOn(sp, here, TODAY);
   if (blockedOn(sp, TODAY)) return { key: load ? "over" : "notready", text: load ? "Repairs while occupied" : "Closed for repairs", load };
-  if (clashDays(sp, TODAY, 1).length) return { key: "over", text: "Double booked", load };
+  if (why) return { key: "over", text: ISSUE[why], load };
   if (isShared(sp) && here.length) return { key: "part", text: `${partyCount(here)} of ${Math.max(1, maxOf(sp))} sites`, load };
   if (load > 0) return { key: "full", text: "Occupied", load };
   if (notReadyOn(sp, TODAY)) return { key: "notready", text: validDate(sp.readyBy) ? `Ready ~${fmt(sp.readyBy)}` : label(CONDITIONS, sp.condition), load };
   if (isLast(sp)) return { key: "notready", text: "Last resort", load };
+  if (isRes(sp)) return { key: "notready", text: staysFor(sp.id).length ? "Away" : "Empty", load };
   return { key: "open", text: "Available", load };
 }
 function capLine(sp){
@@ -795,25 +828,32 @@ function capLine(sp){
   return `Sleeps ${n}${m > n ? (m === 2 && n === 1 ? " · fits a couple" : `, up to ${m}`) : ""}`;
 }
 function nextChange(sp){
-  const sts = staysFor(sp.id), cur = sts.filter(st => covers(st, TODAY));
-  if (cur.length){
-    if (cur.some(st => !st.end)) return "";
-    const ends = cur.map(st => st.end).sort();
-    return `Free from ${fmt(ends[ends.length - 1])}`;
+  const sts = staysFor(sp.id), at = d => sts.filter(st => covers(st, d));
+  if (at(TODAY).length){
+    if (isLast(sp) || (isShared(sp) && roomOn(sp, TODAY))) return "";
+    // follow back-to-back bookings to the first night that is really open
+    let d = TODAY, here = at(d);
+    for (let i = 0; here.length && i < 400; i++){
+      if (isShared(sp) && roomOn(sp, d)) break;
+      if (here.some(st => !st.end) && !isShared(sp)) return "";
+      const ends = here.map(st => st.end).filter(Boolean).sort(); if (!ends.length) return "";
+      d = isShared(sp) ? ends[0] : ends[ends.length - 1]; here = at(d);
+    }
+    return `${isRes(sp) ? "Empty" : "Free"} from ${fmtY(d)}`;
   }
-  const up = sts.filter(st => st.start > TODAY).sort((a, b) => a.start < b.start ? -1 : 1)[0];
-  return up ? `Booked from ${fmt(up.start)}` : "";
+  const up = sts.filter(st => st.start > TODAY).sort(byStart)[0];
+  return up ? (isRes(sp) ? `Back ${fmtY(up.start)}` : `Booked from ${fmtY(up.start)}`) : "";
 }
 const openWork = id => D().work.filter(w => w.spaceId === id && w.status !== "done");
 const sumHours = list => list.reduce((a, w) => a + num(w.hours), 0);
 const isRes = sp => !!(sp && sp.residence);
 const isHold = sp => !!(sp && sp.holding);
-const realSpaces = () => D().spaces.filter(sp => !isHold(sp));
-const sortedSpaces = (list = D().spaces) => [...list].sort((a, b) => (isHold(b) - isHold(a)) || (isRes(a) - isRes(b)) || (num(a.order, 999) - num(b.order, 999)) || String(a.name || "").localeCompare(String(b.name || ""), undefined, { numeric: true }));
+const realSpaces = () => liveSpaces().filter(sp => !isHold(sp));
+const sortedSpaces = (list = liveSpaces()) => [...list].sort((a, b) => (isHold(b) - isHold(a)) || (isRes(a) - isRes(b)) || (num(a.order, 999) - num(b.order, 999)) || String(a.name || "").localeCompare(String(b.name || ""), undefined, { numeric: true }));
 const photoUrl = id => String(id).startsWith("data:") ? id : S.photoBase ? S.photoBase + encodeURIComponent(id) : "/_blob/" + id;
 
 /* ---------- people ----------
-   A person is one party: someone, a couple or a family. Stays link to a person by personId,
+   One record per person. Stays link to a person by personId,
    or by name for stays booked before People existed. Anyone on the calendar without a
    People record still shows up here, so nothing has to be retyped. */
 const norm = s => String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -837,9 +877,11 @@ function PX(){
   const real = (D().people || []).filter(p => p && p.id);
   const byId = new Map(real.map(p => [p.id, p])), byName = new Map();
   real.forEach(p => { const k = norm(p.name); if (k && !byName.has(k)) byName.set(k, p); });
-  const virt = new Map(), stayP = new Map(), staysBy = new Map();
+  const virt = new Map(), stayP = new Map(), staysBy = new Map(), rawBy = new Map(), active = [];
   for (const st of (D().stays || [])){
-    if (st.status === "cancelled" || !validDate(st.start)) continue;
+    if (st.status === "cancelled") continue;
+    const good = validDate(st.start) && (!st.end || st.end > st.start);
+    if (good) active.push(st);
     let p = (st.personId && byId.get(st.personId)) || byName.get(norm(st.name));
     if (!p){
       const k = norm(st.name); if (!k) continue;
@@ -847,11 +889,16 @@ function PX(){
       if (!p){ p = { id: "v:" + k, name: String(st.name).trim(), status: "confirmed", virtual: true }; virt.set(k, p); }
     }
     stayP.set(st.id, p);
+    if (!rawBy.has(p.id)) rawBy.set(p.id, []);
+    rawBy.get(p.id).push(st);
+    if (!good) continue;
     if (!staysBy.has(p.id)) staysBy.set(p.id, []);
     staysBy.get(p.id).push(st);
   }
   virt.forEach(p => { p.type = guessType(staysBy.get(p.id) || []); });
-  PXC = { list: [...real, ...virt.values()], byId, byName, virt, stayP, staysOf: p => (staysBy.get(p.id) || []).slice().sort(byStart) };
+  const bySpace = new Map();
+  for (const st of active){ const sp = spaceOf(st), k = sp ? sp.id : st.spaceId; if (!bySpace.has(k)) bySpace.set(k, []); bySpace.get(k).push(st); }
+  PXC = { list: [...real, ...virt.values()], byId, byName, virt, stayP, active, bySpace, staysOf: p => (staysBy.get(p.id) || []).slice().sort(byStart), rawOf: p => (rawBy.get(p.id) || []).slice() };
   return PXC;
 }
 const personOfStay = st => st ? PX().stayP.get(st.id) || null : null;
@@ -865,8 +912,23 @@ function personById(id){
   return null;
 }
 const typeOf = p => !p ? "guest" : p.type === "threemonth" ? "longterm" : TYPE_KEYS.has(p.type) ? p.type : "guest";
-const isDeciding = st => { const p = personOfStay(st); return !!(p && p.status === "deciding"); };
-const spName = st => { const s = st && space(st.spaceId); return s && !isHold(s) ? s.name : "Needs a space"; };
+const spName = st => { const s = spaceOf(st); return s && !isHold(s) ? s.name : "Needs a space"; };
+const range = x => `${fmtY(x.start)} – ${x.end ? fmtY(x.end) : "no end date"}`;
+// A resident's own home stays theirs while they spend a few nights elsewhere, so that is not a clash
+const isHomeStay = st => isRes(spaceOf(st)) && !isGone(spaceOf(st)) && typeOf(personOfStay(st)) === "resident";
+// Dates where one person is booked in two places
+function selfClashes(p){
+  const list = PX().staysOf(p).filter(x => !isHomeStay(x) && (!x.end || x.end > TODAY)), out = [];
+  list.forEach((a, i) => list.slice(i + 1).forEach(b => { if (overlap(a.start, a.end, b.start, b.end)){ const s = a.start > b.start ? a.start : b.start, e = (a.end || FAR) < (b.end || FAR) ? a.end : b.end; if (!e || e > TODAY) out.push({ a, b, start: s, end: e }); } }));
+  return out;
+}
+const rolesOf = p => (D().attend || []).filter(r => r.personId === p.id || (!PX().byId.has(r.personId) && norm(r.name) === norm(p.name)));
+const eventById = id => (D().events || []).find(e => e.id === id);
+// "Mike" and "Mike Shufelt" may be the same person entered twice
+function likeName(name, skipId){
+  const w = norm(name).split(" ").filter(Boolean); if (!w.length) return [];
+  return PX().list.filter(p => { if (p.id === skipId || norm(p.name) === norm(name)) return false; const v = norm(p.name).split(" "); const [a, b] = w.length <= v.length ? [w, v] : [v, w]; return a.length < b.length && a.every((x, i) => b.includes(x) && (i || b[0] === x)); });
+}
 const trunc = (s, n) => { s = String(s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s; };
 function linkify(t){
   return esc(t).replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, m => `<a href="mailto:${m}">${m}</a>`)
@@ -890,7 +952,7 @@ function renderTopActions(){
   if (S.view === "calendar") h = `<button class="btn sm hbtn" data-act="go-events">Events</button>` + (w ? b("new-stay", "Book", true, "Book a stay") : "");
   else if (S.view === "events") h = `<button class="btn sm hbtn" data-act="go-calendar">‹ Calendar</button>` + (w ? b("new-event", "Event", true, "Add an event") : "");
   else if (S.view === "spaces") h = `<button class="btn sm hbtn" data-act="go-visitors">Visitor page</button>` + (w ? b("new-space", "Space", true, "Add a space") : "");
-  else if (S.view === "repairs") h = w && D().spaces.length ? b("new-work", "Repair", true, "Add a repair") : "";
+  else if (S.view === "repairs") h = w && liveSpaces().length ? b("new-work", "Repair", true, "Add a repair") : "";
   else if (S.view === "people") h = w ? b("new-person", "Person", true, "Add a person") : "";
   else if (S.view === "visitors") h = `<button class="btn sm hbtn" data-act="go-spaces">‹ Spaces</button>` + (w ? `<button class="btn sm hbtn" data-act="edit-public">Edit text</button>` : "");
   const el = $("#topActions"); if (el.innerHTML !== h) el.innerHTML = h;
@@ -901,7 +963,7 @@ function renderView(){
   ({ spaces: renderSpaces, calendar: renderCalendar, repairs: renderWork, visitors: renderPublic, people: renderPeople, events: renderEvents })[S.view]();
 }
 function setRepCount(){
-  const n = D().work.filter(w => w.status !== "done").length;
+  const n = liveWork().filter(w => w.status !== "done").length;
   document.querySelectorAll("[data-repcount]").forEach(el => { el.textContent = n ? String(n) : ""; });
 }
 function renderNotice(){
@@ -922,17 +984,16 @@ function photoBlock(sp, withPill){
   return `<div class="ph"><img src="${esc(photoUrl(ph[0]))}" alt="${esc(sp.name)}" loading="lazy" onerror="this.parentNode.classList.add('empty');this.remove()">${ph.length > 1 ? `<span class="count">${ph.length}</span>` : ""}${pill}</div>`;
 }
 function renderSummary(){
-  const sps = realSpaces(); let people = 0, free = 0, notReady = 0, clash = 0;
+  const sps = realSpaces(), people = onLandOn(TODAY); let free = 0, notReady = 0, clash = 0;
   sps.forEach(sp => {
-    people += loadOn(sp.id, TODAY);
     if (!isRes(sp) && !isLast(sp) && !isShared(sp)){ if (roomOn(sp, TODAY)) free++; else if (notReadyOn(sp, TODAY) || blockedOn(sp, TODAY)) notReady++; }
-    if (clashDays(sp, TODAY, 90).length) clash++;
+    if (issuesIn(sp, TODAY, 90).length) clash++;
   });
-  $("#spacesSummary").innerHTML = `<span><b>${people}</b>here tonight</span><span><b>${free}</b>free ${free === 1 ? "space" : "spaces"}</span>${notReady ? `<span><b>${notReady}</b>not ready</span>` : ""}${clash ? `<span class="alert"><b>${clash}</b>double booked ahead</span>` : ""}`;
+  $("#spacesSummary").innerHTML = `<span><b>${people}</b>here tonight</span><span><b>${free}</b>free ${free === 1 ? "space" : "spaces"}</span>${notReady ? `<span><b>${notReady}</b>not ready</span>` : ""}${clash ? `<span class="alert"><b>${clash}</b>to sort out ahead</span>` : ""}`;
 }
 function renderSpaces(){
   if (S.reorder) return renderReorder();
-  const all = D().spaces, grid = $("#spacesGrid");
+  const all = liveSpaces(), grid = $("#spacesGrid");
   setRepCount();
   $("#reorderBtn").hidden = !writable() || !all.length;
   document.querySelectorAll("[data-filter]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.filter === S.filter)));
@@ -954,8 +1015,8 @@ function renderSpaces(){
     return true;
   });
   const main = list.filter(sp => !isRes(sp) && !isHold(sp)), homes = list.filter(isRes);
-  const waiting = D().spaces.filter(isHold).flatMap(h => staysFor(h.id)).filter(x => !x.end || x.end > TODAY).sort((a, b) => a.start < b.start ? -1 : 1);
-  const waitHtml = waiting.length ? `<div class="banner"><span class="grow"><b>Still need a space:</b> ${waiting.map(x => `<button class="linkish" data-act="edit-stay" data-id="${esc(x.id)}">${esc(personName(x))}</button> <span class="faint">${fmt(x.start)} – ${x.end ? fmt(x.end) : "no end date"}</span>`).join(" · ")}</span></div>` : "";
+  const waiting = liveSpaces().filter(isHold).flatMap(h => staysFor(h.id)).filter(x => !x.end || x.end > TODAY).sort(byStart);
+  const waitHtml = waiting.length ? `<div class="banner"><span class="grow"><b>Still need a space:</b> ${waiting.map(x => `<button class="linkish" data-act="edit-stay" data-id="${esc(x.id)}">${esc(personName(x))}</button> <span class="faint">${range(x)}</span>`).join(" · ")}</span></div>` : "";
   grid.innerHTML = waitHtml + (!list.length ? `<p class="faint">No spaces match.</p>` :
     (main.length ? `<div class="grid">${main.map(cardHtml).join("")}</div>` : "") +
     (homes.length ? `<div class="res-group"><div class="grid">${homes.map(cardHtml).join("")}</div></div>` : ""));
@@ -963,7 +1024,7 @@ function renderSpaces(){
 function cardHtml(sp){
   const st = statusOf(sp), cur = staysFor(sp.id).filter(x => covers(x, TODAY));
   const wk = openWork(sp.id), blockers = wk.some(w => w.priority === "blocker");
-  const over = clashDays(sp, TODAY, 90), nc = nextChange(sp), cap = capLine(sp);
+  const over = issuesIn(sp, TODAY, 90), nc = nextChange(sp), cap = capLine(sp);
   const hasPhoto = Array.isArray(sp.photos) && sp.photos.length;
   return `<button class="card${isRes(sp) ? " res" : ""}${isLast(sp) ? " last" : ""}${hasPhoto ? "" : " nophoto"}" data-act="open-space" data-id="${esc(sp.id)}">
     ${hasPhoto ? photoBlock(sp, st) : ""}
@@ -973,7 +1034,7 @@ function cardHtml(sp){
       ${cur.length ? `<div class="who">${esc(joinNames(cur.map(personName)))}</div>` : ""}
       ${wk.length || over.length ? `<div class="card-foot">
         ${wk.length ? `<span class="chip ${blockers ? "crit" : "warn"}">${wk.length} ${wk.length === 1 ? "repair" : "repairs"}${sumHours(wk) ? ` · ${hrs(sumHours(wk))}` : ""}</span>` : ""}
-        ${over.length ? `<span class="chip crit">Double booked ${fmt(over[0])}</span>` : ""}</div>` : ""}
+        ${over.length ? `<span class="chip crit">${ISSUE[over[0].why]} ${fmt(over[0].d)}</span>` : ""}</div>` : ""}
     </div></button>`;
 }
 
@@ -1001,7 +1062,7 @@ async function finishReorder(){
   const changes = [];
   S.ro.forEach(group => group.forEach((id, i) => { const sp = space(id); if (sp && num(sp.order, -999) !== i + 1) changes.push({ ...sp, order: i + 1 }); }));
   S.reorder = false; S.ro = null;
-  for (const c of changes){ if (!(await save("spaces", c))) break; }
+  if (changes.length) await applyOps(changes.map(doc => ({ coll: "spaces", doc })));
   renderAll(); toast(changes.length ? "Order saved" : "No changes");
 }
 let roDrag = null;
@@ -1041,7 +1102,7 @@ function renderDrawer(){
   if (S.openEvent) return renderEventDrawer();
   if (S.openPerson) return renderPersonDrawer();
   const root = $("#drawerRoot"), sp = S.openSpace && space(S.openSpace);
-  if (!sp){ root.innerHTML = ""; if (S.openSpace !== S.pendingOpen) S.openSpace = null; document.body.style.overflow = ""; return; }
+  if (!sp || isGone(sp)){ root.innerHTML = ""; if (S.openSpace !== S.pendingOpen) S.openSpace = null; document.body.style.overflow = ""; return; }
   if (S.pendingOpen === sp.id) S.pendingOpen = null;
   const fresh = !root.innerHTML;
   document.body.style.overflow = "hidden";
@@ -1051,7 +1112,7 @@ function renderDrawer(){
   const sts = staysFor(sp.id).filter(x => !x.end || x.end > TODAY).sort((a, b) => a.start < b.start ? -1 : 1);
   const past = staysFor(sp.id).filter(x => x.end && x.end <= TODAY).sort(byStart).reverse();
   const work = D().work.filter(x => x.spaceId === sp.id).sort(workSort), ow = openWork(sp.id);
-  const over = overbookedDays(sp, TODAY, 120);
+  const over = issuesIn(sp, TODAY, 120), whys = [...new Set(over.map(o => o.why))];
   const am = Array.isArray(sp.amenities) ? sp.amenities.filter(a => AMENITIES.some(x => x[0] === a)) : [];
   const keepScroll = !fresh && root.querySelector(".drawer") ? root.querySelector(".drawer").scrollTop : 0;
   root.innerHTML = `<div class="scrim" data-act="close-drawer" style="${fresh ? "" : "animation:none"}"></div>
@@ -1069,7 +1130,7 @@ function renderDrawer(){
           ${ph.length > 1 ? `<button class="btn sm ghost" data-act="cover-photo" data-id="${esc(sp.id)}" ${S.gIdx === 0 ? "disabled" : ""}>Make cover</button>` : ""}
           ${ph.length ? `<button class="btn sm danger" data-act="remove-photo" data-id="${esc(sp.id)}">Remove photo</button>` : ""}</div>` : ""}
       </div>
-      ${over.length ? `<div class="warnbox">Over capacity on ${over.length} ${over.length === 1 ? "night" : "nights"} ahead, from ${fmt(over[0])}.</div>` : ""}
+      ${over.length ? `<div class="warnbox">${whys.map(y => { const l = over.filter(o => o.why === y); return `${ISSUE[y]} on ${plural(l.length, "night", "nights")}, from ${fmtY(l[0].d)}.`; }).join(" ")}</div>` : ""}
 
       <section class="sect">
         <div class="facts"><div><small>Sleeps</small><b>${maxOf(sp) ? num(sp.idealOcc) : "—"}</b></div><div><small>Max</small><b>${maxOf(sp) || "—"}</b></div><div><small>Here tonight</small><b>${st.load}</b></div></div>
@@ -1080,7 +1141,7 @@ function renderDrawer(){
       <section class="sect"><div class="sect-h"><h3>Stays</h3></div>
         <div class="list">${sts.length ? sts.map(x => `<button class="li" data-act="edit-stay" data-id="${esc(x.id)}" ${w ? "" : "disabled"}>
           <span class="swatch ty-${typeOf(personOfStay(x))}"></span>
-          <span class="grow"><span class="t">${esc(personName(x))}</span>${heads(x) > 1 ? ` <span class="faint">×${heads(x)}</span>` : ""}<br><span class="s">${esc(label(TYPES, typeOf(personOfStay(x))))} · ${fmt(x.start)} – ${x.end ? fmt(x.end) : "no end date"}${x.status === "hold" ? " · on hold" : ""}</span></span>
+          <span class="grow"><span class="t">${esc(personName(x))}</span>${heads(x) > 1 ? ` <span class="faint">×${heads(x)}</span>` : ""}<br><span class="s">${esc(label(TYPES, typeOf(personOfStay(x))))} · ${range(x)}${x.status === "hold" ? " · on hold" : ""}</span></span>
           ${covers(x, TODAY) ? `<span class="chip">Here now</span>` : ""}</button>`).join("") : `<div class="none">No current or upcoming stays.</div>`}</div>
         ${past.length ? `<details class="pastlist"${S.pastOpen === sp.id ? " open" : ""}><summary>${past.length} past ${past.length === 1 ? "stay" : "stays"}</summary><div class="list">${past.map(x => `<button class="li" data-act="open-person" data-id="${esc((personOfStay(x) || {}).id || "")}" data-stay="${esc(x.id)}"><span class="swatch ty-${typeOf(personOfStay(x))}"></span><span class="grow"><span class="t">${esc(personName(x))}</span><br><span class="s">${fmt(x.start)} – ${fmt(x.end)} ${x.end.slice(0, 4)} · ${diff(x.start, x.end)} nights</span></span></button>`).join("")}</div></details>` : ""}
       </section>
@@ -1103,8 +1164,10 @@ function renderPersonDrawer(){
   document.body.style.overflow = "hidden";
   const sts = PX().staysOf(p), ty = typeOf(p), st = p.status || "confirmed";
   const upcoming = sts.filter(x => !x.end || x.end > TODAY), past = sts.filter(x => x.end && x.end <= TODAY);
-  const mates = [...new Map(upcoming.filter(x => x.party).flatMap(x => activeStays().filter(o => o.party === x.party && o.id !== x.id)).map(o => personOfStay(o)).filter(Boolean).map(o => [o.id, o])).values()];
-  const facts = [["With", mates.map(o => `<button class="linkish" data-act="open-person" data-id="${esc(o.id)}">${esc(o.name)}</button>`).join(", ")], ["Contact", p.contact ? linkify(p.contact) : ""], ["Arrival", p.arrival ? esc(p.arrival) : ""], ["Expected", !upcoming.length && p.when ? esc(p.when) : ""]].filter(f => f[1]);
+  const mates = [...new Map(upcoming.filter(x => x.party).flatMap(x => activeStays().filter(o => o.party === x.party && o.spaceId === x.spaceId && overlap(o.start, o.end, x.start, x.end))).map(o => personOfStay(o)).filter(o => o && o.id !== p.id).map(o => [o.id, o])).values()];
+  const twice = selfClashes(p), roles = [...new Map(rolesOf(p).map(r => [r, eventById(r.eventId)]).filter(([r, ev]) => ev && ev.last >= TODAY && ROLES.some(x => x[0] === r.role)).map(([r, ev]) => [ev.id, [r, ev]])).values()];
+  const twins = w && !p.virtual ? likeName(p.name, p.id).filter(o => !o.virtual) : [];
+  const facts = [["With", mates.map(o => `<button class="linkish" data-act="open-person" data-id="${esc(o.id)}">${esc(o.name)}</button>`).join(", ")], ["Event", roles.map(([r, ev]) => `<button class="linkish" data-act="open-event" data-id="${esc(ev.id)}">${esc(ev.name)}</button> · ${esc(label(ROLES, r.role).toLowerCase())}`).join("<br>")], ["Contact", p.contact ? linkify(p.contact) : ""], ["Arrival", p.arrival ? esc(p.arrival) : ""], ["Expected", !upcoming.length && p.when ? esc(p.when) : ""]].filter(f => f[1]);
   const row = x => `<button class="li${S.focusStay === x.id ? " focus" : ""}" data-act="edit-stay" data-id="${esc(x.id)}" ${w ? "" : "disabled"}>
       <span class="grow"><span class="t">${esc(spName(x))}</span>${heads(x) > 1 ? ` <span class="faint">×${heads(x)}</span>` : ""}<br><span class="s">${fmtY(x.start)} – ${x.end ? fmtY(x.end) : "no end date"}${x.end ? ` · ${diff(x.start, x.end)} nights` : ""}${x.status === "hold" ? " · on hold" : ""}</span></span>
       ${covers(x, TODAY) ? `<span class="chip">Here now</span>` : ""}${w ? `<span class="faint" aria-hidden="true">›</span>` : ""}</button>`;
@@ -1117,7 +1180,9 @@ function renderPersonDrawer(){
       <div class="dr-title"><h2>${esc(p.name)}</h2>
         <div class="chips"><span class="tychip"><span class="swatch ty-${ty}"></span>${esc(label(TYPES, ty))}</span>${st !== "confirmed" && PSTATUS.some(s => s[0] === st) ? `<span class="pill soft st-${st}">${esc(label(PSTATUS, st))}</span>` : ""}</div>
       </div>
+      ${twice.length ? `<div class="warnbox">${twice.slice(0, 3).map(c => `Booked in ${esc(spName(c.a))}${spName(c.a) === spName(c.b) ? " twice" : ` and ${esc(spName(c.b))}`} at the same time, ${range(c)}.`).join(" ")} Open one of the stays to fix it.</div>` : ""}
       ${p.description ? `<p class="prose">${esc(p.description)}</p>` : ""}
+      ${twins.length === 1 ? `<p class="hint" style="margin:0">Same person as ${esc(twins[0].name)}? <button class="linkish" data-act="merge-person" data-id="${esc(p.id)}" data-into="${esc(twins[0].id)}">Combine them</button></p>` : ""}
       ${facts.length ? `<div class="kv">${facts.map(([k, v]) => `<div><small>${k}</small><span>${v}</span></div>`).join("")}</div>` : ""}
       <section class="sect"><div class="sect-h"><h3>Stays</h3></div>
         <div class="list">${upcoming.length ? upcoming.map(row).join("") : `<div class="none">${past.length ? "Not booked again yet." : "No dates yet."}</div>`}</div>
@@ -1164,6 +1229,7 @@ function resAwayFor(from, to){
     return n > 0;
   });
 }
+const inHome = (sp, from, to) => [...new Set(staysFor(sp.id).filter(x => overlap(x.start, x.end, from, to)).map(personName))];
 const finderActive = () => validDate(S.find.from) && validDate(S.find.to) && S.find.to > S.find.from;
 function renderFinder(){
   const el = $("#fResults");
@@ -1186,23 +1252,28 @@ function renderFinder(){
 // Who arrives, moves and leaves in the next 7 days
 function renderWeekLine(){
   const el = $("#weekLine"); if (!el) return;
-  const endD = addDays(TODAY, 7), sp = id => space(id), nameOf = id => (sp(id) && !isHold(sp(id))) ? sp(id).name : "needs a space";
+  const endD = addDays(TODAY, 7), nameOf = x => { const s = spaceOf(x); return s && !isHold(s) ? s.name : "needs a space"; };
   const key = x => { const p = personOfStay(x); return p ? p.id : norm(x.name); };
-  const sts = activeStays().filter(x => !isRes(sp(x.spaceId)));
+  const all = activeStays(), sts = all.filter(x => !isHomeStay(x));
   const items = [];
+  // residents leaving home or coming back, since that opens and closes their place
+  all.filter(isHomeStay).forEach(x => {
+    if (x.start >= TODAY && x.start < endD && !all.some(y => y !== x && isHomeStay(y) && key(y) === key(x) && y.end === x.start)) items.push({ d: x.start, id: x.id, html: `${esc(personName(x))} back home` });
+    if (x.end && x.end >= TODAY && x.end < endD && !all.some(y => y !== x && isHomeStay(y) && key(y) === key(x) && y.start === x.end)) items.push({ d: x.end, id: x.id, html: `${esc(personName(x))} away`, out: true });
+  });
   sts.forEach(x => {
     if (x.start >= TODAY && x.start < endD){
       const prev = sts.find(y => y !== x && key(y) === key(x) && y.end === x.start);
-      if (prev) items.push({ d: x.start, id: x.id, html: `${esc(personName(x))} moves to ${esc(nameOf(x.spaceId))}` });
-      else items.push({ d: x.start, id: x.id, html: `${esc(personName(x))} → ${esc(nameOf(x.spaceId))}` });
+      if (prev) items.push({ d: x.start, id: x.id, html: `${esc(personName(x))} moves to ${esc(nameOf(x))}` });
+      else items.push({ d: x.start, id: x.id, html: `${esc(personName(x))} → ${esc(nameOf(x))}` });
     }
     if (x.end && x.end >= TODAY && x.end < endD && !sts.some(y => y !== x && key(y) === key(x) && y.start === x.end))
-      items.push({ d: x.end, id: x.id, html: `${esc(personName(x))} leaves ${esc(nameOf(x.spaceId))}`, out: true });
+      items.push({ d: x.end, id: x.id, html: `${esc(personName(x))} leaves ${esc(nameOf(x))}`, out: true });
   });
   // people booked together arrive, move and leave as one
   const merged = [];
   items.forEach(it => {
-    const x = sts.find(s => s.id === it.id), pk = x && x.party ? x.party + it.d + !!it.out + x.spaceId : null;
+    const x = all.find(s => s.id === it.id), pk = x && x.party ? x.party + it.d + !!it.out + x.spaceId : null;
     const same = pk && merged.find(m => m.pk === pk);
     if (same){ same.names.push(personName(x)); return; }
     merged.push({ ...it, pk, names: [personName(x)] });
@@ -1220,8 +1291,8 @@ function blocksForRow(sts){
   // 1. people in the same party with the same dates become one segment
   const segs = new Map();
   [...sts].sort(byStart).forEach(x => {
-    const k = partyKey(x) + "|" + x.start + "|" + (x.end || "");
-    if (!segs.has(k)){ const p = personOfStay(x); segs.set(k, { key: x.party || (p ? p.id : norm(x.name)), party: partyKey(x), start: x.start, end: x.end, ids: [], names: [], heads: 0, hold: true }); }
+    const pk = x.party || personKey(x), k = pk + "|" + x.start + "|" + (x.end || "");
+    if (!segs.has(k)){ segs.set(k, { key: pk, party: pk, start: x.start, end: x.end, ids: [], names: [], heads: 0, hold: true }); }
     const s = segs.get(k); s.ids.push(x.id); s.names.push(personName(x)); s.heads += heads(x); s.hold = s.hold && x.status === "hold";
   });
   // 2. back-to-back segments of the same people join into one block
@@ -1284,13 +1355,10 @@ function renderCalendar(){
     items.sort((a, b) => a.start < b.start ? -1 : a.start > b.start ? 1 : 0);
     // double bookings: overlapping stays in a one-party space, or a stay during a repair closure
     if (!isRes(sp) && !isHold(sp)){
-      const ov = (a, b) => a.start < (b.end || "9999-12-31") && b.start < (a.end || "9999-12-31");
-      const st = items.filter(it => it.kind === "stay"), bk = items.filter(it => it.kind === "blk");
-      st.forEach(a => {
-        const others = st.filter(b => b !== a && ov(a, b) && b.party !== a.party);
-        const tooMany = isShared(sp) ? new Set(others.map(b => b.party)).size >= Math.max(1, maxOf(sp)) : isLast(sp) ? a.heads + others.reduce((n, b) => n + b.heads, 0) > Math.max(1, maxOf(sp)) : others.length > 0;
-        if (bk.some(b => ov(a, b)) || tooMany) a.clash = true;
-      });
+      // the mix only gets fuller when someone arrives or a closure starts, so those are the nights to check
+      const marks = [...sts.map(x => x.start), ...blocksFor(sp.id).map(b => b.start), TODAY].filter(d => d >= TODAY).sort();
+      const bad = [...new Set(marks)].filter(d => issueOn(sp, sts.filter(x => covers(x, d)), d));
+      items.filter(it => it.kind === "stay").forEach(a => { a.clash = bad.some(d => d >= a.start && (!a.end || d < a.end)); });
     }
     const lanes = [];
     items.forEach(it => {
@@ -1307,11 +1375,11 @@ function renderCalendar(){
       const textW = String(it.name || "").length * 7.3 + (it.hc > 1 ? 24 : 0) + (it.hold ? 38 : 0) + 18, barW = (r - l) * cw - 2;
       const spill = barW < textW && laneNext(it) - r * cw >= textW + 4 ? " spill" : "";
       const style = `left:${l * cw + 1}px;width:${Math.max(6, (r - l) * cw - 2)}px;top:${8 + it.lane * 30}px`;
-      const range = `${fmt(it.start)} – ${it.end ? fmt(it.end) : "no end date"}`;
+      const when = `${fmt(it.start)} – ${it.end ? fmt(it.end) : "no end date"}`;
       if (it.kind === "nr"){ bars += `<span class="bar nrb" style="${style}" title="${esc(it.name)}"><span class="n">${esc(it.name)}</span></span>`; return; }
-      if (it.kind === "blk"){ bars += `<button class="bar blk${spill}" data-act="edit-work" data-kind="blk" data-id="${esc(it.ids[0])}" ${writable() ? "" : "disabled"} style="${style}" title="Repairs: ${esc(it.name)} · ${range}"><span class="n">Repairs · ${esc(it.name)}</span></button>`; return; }
+      if (it.kind === "blk"){ bars += `<button class="bar blk${spill}" data-act="edit-work" data-kind="blk" data-id="${esc(it.ids[0])}" ${writable() ? "" : "disabled"} style="${style}" title="Repairs: ${esc(it.name)} · ${when}"><span class="n">Repairs · ${esc(it.name)}</span></button>`; return; }
       const multi = it.segs > 1;
-      bars += `<button class="bar${spill} ${it.hold ? "hold" : ""} ${!it.end ? "open-end" : ""} ${it.clash ? "clash" : ""}" data-act="${isHold(sp) && writable() ? "edit-stay" : "bar"}" data-kind="${multi ? "stay-multi" : "stay"}" data-id="${esc(it.ids[0])}" data-ids="${esc(it.ids.join(","))}" style="${style}" title="${esc(it.name)}${it.hc > 1 ? ` (${it.hc})` : ""} · ${range}${it.hold ? " · on hold" : ""}"><span class="n">${esc(it.name)}${it.hc > 1 ? ` <small>×${it.hc}</small>` : ""}${it.hold ? ` <small>· hold</small>` : ""}</span>${!multi && it.end && writable() ? `<span class="grip" aria-hidden="true"></span>` : ""}</button>`;
+      bars += `<button class="bar${spill} ${it.hold ? "hold" : ""} ${!it.end ? "open-end" : ""} ${it.clash ? "clash" : ""}" data-act="${isHold(sp) && writable() ? "edit-stay" : "bar"}" data-kind="${multi ? "stay-multi" : "stay"}" data-id="${esc(it.ids[0])}" data-ids="${esc(it.ids.join(","))}" style="${style}" title="${esc(it.name)}${it.hc > 1 ? ` (${it.hc})` : ""} · ${when}${it.hold ? " · on hold" : ""}"><span class="n">${esc(it.name)}${it.hc > 1 ? ` <small>×${it.hc}</small>` : ""}${it.hold ? ` <small>· hold</small>` : ""}</span>${!multi && it.end && writable() ? `<span class="grip" aria-hidden="true"></span>` : ""}</button>`;
     });
     let rowCls = isLast(sp) ? "lastrow" : "", sub = "";
     if (isHold(sp)){ rowCls = "holdrow"; sub = items.length ? (window.matchMedia("(hover: none)").matches ? "tap a name to place it" : "drag into a space") : "nobody waiting"; }
@@ -1341,7 +1409,7 @@ document.addEventListener("pointerdown", e => {
   const bar = e.target.closest('.bar[data-kind="stay"]'); if (!bar || bar.disabled) return;
   const sts = (bar.dataset.ids || bar.dataset.id).split(",").map(id => D().stays.find(x => x.id === id)).filter(Boolean), st = sts[0]; if (!st) return;
   e.preventDefault();
-  drag = { bar, st, sts, x0: e.clientX, y0: e.clientY, mode: e.target.closest(".grip") ? "end" : "move", started: false, days: 0, target: st.spaceId, width: parseFloat(bar.style.width) };
+  drag = { bar, st, sts, x0: e.clientX, y0: e.clientY, mode: e.target.closest(".grip") ? "end" : "move", started: false, days: 0, target: st.spaceId, home: bar.closest("[data-row]").dataset.row, width: parseFloat(bar.style.width) };
 });
 document.addEventListener("pointermove", e => {
   if (!drag) return;
@@ -1361,12 +1429,15 @@ document.addEventListener("pointermove", e => {
     drag.bar.style.pointerEvents = "";
     const row = el && el.closest(".cal-row[data-row]");
     document.querySelectorAll(".cal-row.drop").forEach(r => r.classList.remove("drop"));
-    if (row){ drag.target = row.dataset.row; if (drag.target !== drag.st.spaceId) row.classList.add("drop"); }
+    if (row){ drag.target = row.dataset.row; if (drag.target === drag.home) drag.target = drag.st.spaceId; if (drag.target !== drag.st.spaceId) row.classList.add("drop"); }
+    // moving between rows keeps the dates unless the drag is clearly sideways
+    if (drag.target !== drag.st.spaceId && Math.abs(dx) < 36){ drag.days = 0; drag.bar.style.transform = `translate(0px, ${dy}px)`; }
     const ns = addDays(drag.st.start, drag.days), sp = space(drag.target);
     tip = `${sp ? sp.name : ""} · ${fmt(ns)} – ${drag.st.end ? fmt(addDays(drag.st.end, drag.days)) : "no end date"}`;
   }
   const t = $("#dragTip"); t.hidden = false; t.textContent = tip; t.style.left = (e.clientX + 14) + "px"; t.style.top = (e.clientY + 16) + "px";
 });
+document.addEventListener("pointercancel", () => { if (!drag) return; drag = null; document.body.classList.remove("is-dragging"); $("#dragTip").hidden = true; renderCalendar(); });
 document.addEventListener("pointerup", async () => {
   if (!drag) return;
   const d = drag; drag = null;
@@ -1374,19 +1445,41 @@ document.addEventListener("pointerup", async () => {
   document.querySelectorAll(".cal-row.drop").forEach(r => r.classList.remove("drop"));
   if (!d.started) return;
   suppressClick = true; setTimeout(() => { suppressClick = false; }, 0);
-  const prevs = d.sts.map(x => ({ ...x }));
-  const nexts = prevs.map(p => d.mode === "end" ? { ...p, end: addDays(p.end, d.days) } : { ...p, spaceId: d.target, start: addDays(p.start, d.days), end: p.end ? addDays(p.end, d.days) : "" });
-  const prev = prevs[0], next = nexts[0];
-  if (next.spaceId === prev.spaceId && next.start === prev.start && next.end === prev.end){ renderCalendar(); return; }
-  let ok = true; for (const n of nexts){ if (!(await save("stays", n))){ ok = false; break; } }
-  if (ok){
-    const sp = space(next.spaceId), span = Math.min(120, next.end ? diff(next.start, next.end) : 60), over = overbookedDays(sp, next.start, span);
-    let nr = 0; for (let i = 0; i < span; i++) if (notReadyOn(sp, addDays(next.start, i))) nr++;
-    const who = joinNames(prevs.map(personName)), many = prevs.length > 1;
-    const msg = d.mode === "end" ? `${who} now ${many ? "leave" : "leaves"} ${fmt(next.end)}` : next.spaceId !== prev.spaceId ? `Moved ${who} to ${sp.name}` : `${who} now ${fmt(next.start)} – ${next.end ? fmt(next.end) : "no end date"}`;
-    const warn = nr ? `${sp.name} isn't ready for ${nr} of those nights` : over.length ? `${sp.name} is double booked on ${over.length} ${over.length === 1 ? "night" : "nights"}` : "";
-    toast(warn ? `${msg}. ${warn}.` : msg, 8000, { label: "Undo", fn: async () => { for (const p of prevs){ if (!(await save("stays", p))) return false; } return true; } });
+  // use the latest version of each stay, in case it changed while dragging
+  const prevs = d.sts.map(x => D().stays.find(y => y.id === x.id)).filter(Boolean).map(x => ({ ...x }));
+  const prev = prevs[0], days = d.days, moved = d.mode !== "end" && d.target !== d.st.spaceId;
+  if (!prev || (!days && !moved)){ renderCalendar(); return; }
+  // someone already here who changes space: the nights so far stay where they were slept
+  const split = moved && !days && prevs.every(p => p.start < TODAY && (!p.end || p.end > TODAY));
+  const ops = [], nexts = [];
+  prevs.forEach(p => {
+    if (d.mode === "end") nexts.push({ ...p, end: addDays(p.end, days) });
+    else if (split){ ops.push({ coll: "stays", doc: { ...p, end: TODAY } }); nexts.push({ ...p, id: newId("stays"), spaceId: d.target, start: TODAY }); }
+    else nexts.push({ ...p, spaceId: d.target, start: addDays(p.start, days), end: p.end ? addDays(p.end, days) : "" });
+  });
+  // the same people's other stays make room, as they do in the form
+  const own = new Set([...prevs, ...nexts].map(x => x.id)), extra = [];
+  for (const n of nexts){
+    const p = personOfStay(prevs[nexts.indexOf(n)]);
+    for (const a of fitAround(p, n.start, n.end, own, n.spaceId)){
+      if (a.inside){ toast(`${p.name} already has ${spName(a.o)} on all of those nights.`, 5000); renderCalendar(); return; }
+      if (a.ops){ ops.push(...a.ops); extra.push(`${p.name}'s ${a.text}`); }
+    }
   }
+  nexts.forEach(doc => ops.push({ coll: "stays", doc }));
+  const next = nexts[0], who = joinNames(prevs.map(personName)), many = prevs.length > 1, sp = space(next.spaceId);
+  const msg = d.mode === "end" ? `${who} now ${many ? "leave" : "leaves"} ${fmt(next.end)}` : moved ? `Moved ${who} to ${sp ? sp.name : "Needs a space"}${split ? " from today" : ""}` : `${who} now ${range(next)}`;
+  const warns = () => {
+    const w = [...extra], from = next.start > TODAY ? next.start : TODAY, span = Math.max(0, Math.min(180, next.end ? diff(from, next.end) : 60));
+    if (sp && !isHold(sp)){
+      let nr = 0; for (let i = 0; i < span; i++) if (notReadyOn(sp, addDays(from, i))) nr++;
+      const iss = issuesIn(sp, from, span);
+      if (nr) w.push(`${sp.name} isn't ready for ${nr} of those nights`); else if (iss.length) w.push(`${sp.name}: ${ISSUE[iss[0].why].toLowerCase()} on ${plural(iss.length, "night", "nights")}`);
+    }
+    nexts.forEach(n => { const p = personOfStay(n), c = p && selfClashes(p).find(c => c.a.id === n.id || c.b.id === n.id); if (c) w.push(`${p.name} is also in ${spName(c.a.id === n.id ? c.b : c.a)}, ${range(c)}`); });
+    return w;
+  };
+  await applyOps(ops, { msg, undo: true, warns });
   renderCalendar();
 });
 
@@ -1394,9 +1487,9 @@ document.addEventListener("pointerup", async () => {
 function renderWork(){
   setRepCount();
   document.querySelectorAll("[data-wfilter]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.wfilter === S.wfilter)));
-  const all = D().work, open = all.filter(w => w.status !== "done"), blockers = open.filter(w => w.priority === "blocker");
-  $("#workSummary").innerHTML = D().spaces.length ? `<span><b>${open.length}</b>open</span><span><b>${Math.round(sumHours(open))}</b>hours estimated</span><span class="${blockers.length ? "alert" : ""}"><b>${blockers.length}</b>blocking use</span>` : "";
-  const nr = D().spaces.filter(sp => !USABLE.has(sp.condition) && sp.condition !== "offline").map(sp => {
+  const all = liveWork(), open = all.filter(w => w.status !== "done"), blockers = open.filter(w => w.priority === "blocker");
+  $("#workSummary").innerHTML = liveSpaces().length ? `<span><b>${open.length}</b>open</span><span><b>${Math.round(sumHours(open))}</b>hours estimated</span><span class="${blockers.length ? "alert" : ""}"><b>${blockers.length}</b>blocking use</span>` : "";
+  const nr = realSpaces().filter(sp => !USABLE.has(sp.condition) && sp.condition !== "offline").map(sp => {
     const b = D().work.filter(w => w.spaceId === sp.id && w.priority === "blocker");
     const left = sumHours(b.filter(w => w.status !== "done")), done = sumHours(b.filter(w => w.status === "done"));
     return { sp, left, n: b.filter(w => w.status !== "done").length, pct: left + done ? done / (left + done) : 0 };
@@ -1406,7 +1499,7 @@ function renderWork(){
       <span class="small">${x.n ? `${hrs(x.left)} · ${x.n} ${x.n === 1 ? "task" : "tasks"}` : "No blocking tasks listed"}</span>
       <span class="meter"><i style="width:${Math.round(x.pct * 100)}%"></i></span><span class="hint">${validDate(x.sp.readyBy) ? `Expected ${fmt(x.sp.readyBy)}` : esc(label(CONDITIONS, x.sp.condition))} · would sleep ${num(x.sp.idealOcc)}</span></button>`).join("")}</div></div>` : "";
   const list = $("#workList");
-  if (!D().spaces.length){ list.innerHTML = `<p class="faint">Add spaces first, then list the repairs and construction each one needs.</p>`; return; }
+  if (!liveSpaces().length){ list.innerHTML = `<p class="faint">Add spaces first, then list the repairs and construction each one needs.</p>`; return; }
   const shown = S.wfilter === "open" ? open : all;
   if (!shown.length){ list.innerHTML = `<div class="none">${all.length ? "Nothing open." : "No tasks yet."}</div>`; return; }
   list.innerHTML = sortedSpaces().map(sp => {
@@ -1424,7 +1517,7 @@ function visitorSpaces(from, to){
   return sortedSpaces().map(sp => {
     if (sp.private || isRes(sp) || isHold(sp) || isLast(sp) || !maxOf(sp)) return null;
     const sts = staysFor(sp.id);
-    if (sts.some(x => !x.end && x.start <= from)) return null; // someone's long-term home
+    if (!isShared(sp) && sts.some(x => !x.end && x.start <= from)) return null; // someone's long-term home
     let free = 0;
     for (let i = 0; i < nights; i++){ const d = addDays(from, i); if (!notReadyOn(sp, d) && !blockedOn(sp, d) && partyCount(sts.filter(x => covers(x, d))) < (isShared(sp) ? Math.max(1, maxOf(sp)) : 1)) free++; }
     return free ? { sp, free, nights } : null;
@@ -1464,16 +1557,16 @@ function rosterOf(ev){
   return activeStays().filter(x => x.start < to && (!x.end || x.end > ev.start)).map(x => personOfStay(x)).filter(p => p && typeOf(p) === "workshop" && !seen.has(p.id) && seen.add(p.id))
     .map(p => ({ id: "auto:" + p.id, eventId: ev.id, personId: p.id, name: p.name, role: "participant" }));
 }
-// "Leah" finds the "Mickey & Leah" household when nobody else has that name
+// A name typed loosely: "Emily" finds Emily Randall when she is the only one
 function findPersonLoose(name){
   const exact = findPerson(name); if (exact) return exact;
-  const words = norm(name).split(" ").filter(Boolean); if (!words.length) return null;
-  const hits = PX().list.filter(p => { const toks = norm(p.name).split(/[\s,&+]+/).filter(Boolean); return words.every(w => toks.includes(w)); });
+  const hits = likeName(name).filter(p => norm(p.name).startsWith(norm(name) + " "));
   return hits.length === 1 ? hits[0] : null;
 }
+const rosterPerson = r => r.personId ? personById(r.personId) || findPerson(r.name) : findPerson(r.name);
 function eventInfo(ev){
   const from = ev.start, to = evEnd(ev), n = diff(from, to);
-  const over = x => x.start < to && (!x.end || x.end > from);
+  const over = x => overlap(x.start, x.end, from, to);
   const sts = activeStays().filter(over);
   const byP = new Map();
   sts.forEach(x => {
@@ -1484,20 +1577,19 @@ function eventInfo(ev){
   byP.forEach(e => { e.sts.sort(byStart); e.heads = Math.max(...e.sts.map(heads)); e.ty = typeOf(e.p); });
   const people = [...byP.values()].reduce((a, e) => a + e.heads, 0);
   const roster = rosterOf(ev).map(r => {
-    const p = (r.personId && personById(r.personId)) || findPersonLoose(r.name);
+    const p = rosterPerson(r);
     const mine = p ? (byP.get(p.id) || { sts: [] }).sts : [];
     const home = p && typeOf(p) === "resident";
-    const placed = mine.filter(x => !isHold(space(x.spaceId)));
-    let where = placed.length ? [...new Set(placed.map(spName))].join(" → ") : mine.length ? "Needs a space" : home ? "Lives here" : "";
-    const first = mine[0], last = mine[mine.length - 1];
-    if (mine.length && !home && (first.start > from || (last.end && last.end < to))) where += ` · ${fmt(first.start)} – ${last.end ? fmt(last.end) : "on"}`;
-    const solo = p && norm(p.name) === norm(r.name);
-    return { r, p, where, missing: !mine.length && !home, hold: mine.some(x => x.status === "hold"), heads: solo && mine.length ? Math.max(...mine.map(heads)) : 1 };
+    const placed = mine.filter(x => !isHold(spaceOf(x)));
+    let where = placed.length ? [...new Set(placed.map(spName))].join(home ? ", " : " → ") : mine.length ? "Needs a space" : home ? "Away then" : "";
+    const first = mine[0], ends = mine.map(x => x.end || FAR).sort(), till = ends[ends.length - 1];
+    if (mine.length && (first.start > from || till < to)) where += ` · ${home ? "home " : ""}${fmt(first.start > from ? first.start : from)} – ${till < to ? fmt(till) : home ? fmt(ev.last) : till === FAR ? "on" : fmt(till)}`;
+    return { r, p, name: p ? p.name : r.name, where, missing: !mine.length && !home, awayThen: !mine.length && home, waiting: mine.length > 0 && !placed.length, hold: mine.some(x => x.status === "hold"), heads: mine.length ? Math.max(...mine.map(heads)) : 1 };
   });
   const inRoster = new Set(roster.filter(x => x.p).map(x => x.p.id));
   const rest = [...byP.values()].filter(e => !(e.p && inRoster.has(e.p.id)));
   const g = {
-    needs: rest.filter(e => e.sts.every(x => isHold(space(x.spaceId)))),
+    needs: rest.filter(e => e.sts.every(x => isHold(spaceOf(x)))),
     res: rest.filter(e => e.ty === "resident"),
   };
   g.other = rest.filter(e => !g.needs.includes(e) && !g.res.includes(e));
@@ -1507,7 +1599,7 @@ function eventInfo(ev){
   const free = sps.filter(s => !isRes(s) && !isLast(s) && fitFor(s, from, to, 1).ok === n);
   const part = sps.filter(s => !isRes(s) && !isLast(s)).map(s => ({ s, ok: fitFor(s, from, to, 1).ok })).filter(r => r.ok > 0 && r.ok < n);
   const last = sps.filter(s => isLast(s) && fitFor(s, from, to, 1).ok === n);
-  const needCount = g.needs.length + roster.filter(x => x.where.startsWith("Needs a space") || x.missing).length;
+  const needCount = g.needs.length + roster.filter(x => x.waiting || x.missing).length;
   const count = role => roster.filter(x => x.r.role === role).reduce((a, x) => a + x.heads, 0);
   return { from, to, g, roster, people, free, part, last, homes: resAwayFor(from, to), name, needCount, count };
 }
@@ -1539,14 +1631,14 @@ function renderEventDrawer(){
   if (!ev){ root.innerHTML = ""; S.openEvent = null; document.body.style.overflow = ""; return; }
   const fresh = !root.innerHTML, w = writable(), i = eventInfo(ev), past = ev.last < TODAY;
   document.body.style.overflow = "hidden";
-  const rrow = x => `<button class="li" data-act="${x.p ? "open-person" : "event-people"}" data-id="${esc(x.p ? x.p.id : ev.id)}"><span class="swatch ty-${typeOf(x.p)}"></span><span class="grow"><span class="t">${esc(x.r.name)}</span>${x.heads > 1 ? ` <span class="faint">×${x.heads}</span>` : ""}<br><span class="s${x.missing && !past ? " warn-t" : ""}">${esc(x.missing ? "No stay booked" : x.where)}${x.hold ? " · on hold" : ""}</span></span>${x.p && x.p.status === "deciding" ? `<span class="tag-dec">Being decided</span>` : ""}</button>`;
+  const rrow = x => `<button class="li" data-act="${x.p ? "open-person" : "event-people"}" data-id="${esc(x.p ? x.p.id : ev.id)}"><span class="swatch ty-${typeOf(x.p)}"></span><span class="grow"><span class="t">${esc(x.name)}</span>${x.heads > 1 ? ` <span class="faint">×${x.heads}</span>` : ""}<br><span class="s${(x.missing || x.awayThen || x.waiting) && !past ? " warn-t" : ""}">${esc(x.missing ? "No stay booked" : x.where)}${x.hold ? " · on hold" : ""}</span></span>${x.p && x.p.status === "deciding" ? `<span class="tag-dec">Being decided</span>` : ""}</button>`;
   const erow = e => {
-    const x = e.sts.find(s => !isHold(space(s.spaceId))) || e.sts[0], a = e.sts[0], z = e.sts[e.sts.length - 1];
+    const x = e.sts.find(s => !isHold(spaceOf(s))) || e.sts[0], a = e.sts[0], z = e.sts[e.sts.length - 1];
     const whole = a.start <= ev.start && (!z.end || z.end >= evEnd(ev));
     return `<button class="li" data-act="${e.p ? "open-person" : "edit-stay"}" data-id="${esc(e.p ? e.p.id : x.id)}" data-stay="${esc(x.id)}"><span class="swatch ty-${e.ty}"></span><span class="grow"><span class="t">${esc(i.name(e))}</span>${e.heads > 1 ? ` <span class="faint">×${e.heads}</span>` : ""}<br><span class="s">${esc([...new Set(e.sts.map(spName))].join(" → ") + (whole ? "" : ` · ${fmt(a.start)} – ${z.end ? fmt(z.end) : "on"}`))}${e.sts.some(s => s.status === "hold") ? " · on hold" : ""}</span></span></button>`;
   };
   const sect = (title, html, n) => html ? `<section class="sect"><div class="sect-h"><h3>${title}</h3>${n !== undefined ? `<span class="hint">${n}</span>` : ""}</div>${html}</section>` : "";
-  const roles = ROLES.map(([k, t]) => { const list = i.roster.filter(x => x.r.role === k).sort((a, b) => a.r.name.localeCompare(b.r.name)); return list.length ? sect(t, `<div class="list">${list.map(rrow).join("")}</div>`, list.reduce((a, x) => a + x.heads, 0)) : ""; }).join("");
+  const roles = ROLES.map(([k, t]) => { const list = i.roster.filter(x => x.r.role === k).sort((a, b) => a.name.localeCompare(b.name)); return list.length ? sect(t, `<div class="list">${list.map(rrow).join("")}</div>`, list.reduce((a, x) => a + x.heads, 0)) : ""; }).join("");
   const chips = (list, cls) => list.map(s => `<button class="fitchip${cls || ""}" data-act="event-book" data-ev="${esc(ev.id)}" data-id="${esc(s.id)}"${w ? "" : " disabled"}>${esc(s.name)}${isShared(s) ? ` · ${plural(sitesLeft(s, i.from, i.to), "site", "sites")}` : ""}</button>`).join("");
   const room = past ? "" : sect("Room left", `<div class="fits">${i.free.length ? chips(i.free) : `<span class="hint">No space is free for every night.</span>`}
     ${i.homes.length ? `<span class="hint" style="margin-left:6px">Resident away:</span>${chips(i.homes, " lastchip")}` : ""}
@@ -1574,26 +1666,33 @@ function renderEventDrawer(){
 // Who leads, takes part or supports
 function rosterForm(evId){
   const ev = (D().events || []).find(x => x.id === evId); if (!ev) return;
-  S.rf = rosterOf(ev).map(r => ({ id: r.id, name: r.name, role: r.role, orig: r }));
+  S.rf = rosterOf(ev).map(r => { const p = rosterPerson(r); return { id: r.id, name: p ? p.name : r.name, role: r.role, orig: r }; });
   if (!S.rf.length) S.rf.push({ name: "", role: "participant" });
   $("#peopleNames").innerHTML = PX().list.map(p => `<option value="${esc(p.name)}"></option>`).join("");
   const order = { instructor: 0, participant: 1, support: 2 };
   S.rf.sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9) || a.name.localeCompare(b.name));
   openModal(`Roles at ${ev.name}`, `<div id="rf-list" class="rf-list"></div>
     <button type="button" class="btn sm plus" data-act="rf-add" style="align-self:flex-start">Someone</button>
-    <small class="hint">Type a name from People, or anyone's first name, like one person from a couple. Where they sleep comes from their stays.</small>`,
+    <small class="hint">Pick a name from People, or type a new one and they're added there too. Where they sleep comes from their stays.</small>`,
     footer("Save"), async () => {
       if (!peopleWritable()){ toast(SCRIPT_MSG, 7000); return false; }
-      const keep = S.rf.filter(r => r.name.trim());
-      const dup = keep.find((r, k) => keep.findIndex(o => norm(o.name) === norm(r.name)) !== k);
-      if (dup){ toast(`${dup.name.trim()} is listed twice.`); return false; }
-      for (const r of keep){
-        const name = r.name.trim(), p = findPersonLoose(name), personId = p && !p.virtual ? p.id : "";
-        if (r.orig && r.orig.name === name && r.orig.role === r.role && (r.orig.personId || "") === personId) continue;
-        if (!(await save("attend", { ...(r.orig || {}), id: r.id || newId("attend"), eventId: ev.id, personId, name, role: r.role }))) return false;
+      const ops = [], used = new Map(), made = new Map();
+      for (const r of S.rf.filter(r => r.name.trim())){
+        const typed = r.name.trim();
+        let p = findPersonLoose(typed) || made.get(norm(typed));
+        if (!p || p.virtual){
+          const v = p; p = { id: newId("people"), name: v ? v.name : typed, type: v ? typeOf(v) : r.role === "support" ? "shortterm" : "workshop", status: "confirmed", description: "", contact: "", arrival: "", when: "" };
+          made.set(norm(typed), p); ops.push({ coll: "people", doc: p });
+          if (v) PX().rawOf(v).forEach(st => ops.push({ coll: "stays", doc: { ...st, personId: p.id, name: p.name } }));
+        }
+        if (used.has(p.id)){ toast(`${p.name} is listed twice.`); return false; }
+        used.set(p.id, 1);
+        if (r.orig && r.orig.name === p.name && r.orig.role === r.role && r.orig.personId === p.id) continue;
+        ops.push({ coll: "attend", doc: { ...(r.orig || {}), id: r.id || newId("attend"), eventId: ev.id, personId: p.id, name: p.name, role: r.role } });
       }
-      for (const r of S.rf.filter(r => r.orig && !r.name.trim())) await remove("attend", r.id);
-      for (const r of (S.rfGone || [])) await remove("attend", r);
+      S.rf.filter(r => r.orig && !r.name.trim()).forEach(r => ops.push({ coll: "attend", id: r.id, del: true }));
+      (S.rfGone || []).forEach(id => ops.push({ coll: "attend", id, del: true }));
+      if (ops.length && !(await applyOps(ops))) return false;
       S.rf = null; S.rfGone = null; toast("Saved");
     });
   S.rfGone = [];
@@ -1604,21 +1703,18 @@ function renderRoster(){
   const el = $("#rf-list"); if (!el || !S.rf) return;
   el.innerHTML = S.rf.map((r, k) => `<div class="rrow"><input class="rf-name" data-k="${k}" list="peopleNames" value="${esc(r.name)}" placeholder="Name" autocomplete="off" aria-label="Name"><select class="rf-role" data-k="${k}" aria-label="Role">${opt(ROLES, r.role)}</select><button type="button" class="btn ghost sm" data-act="rf-del" data-k="${k}" aria-label="Remove">×</button></div>`).join("");
 }
-// A workshop booking that overlaps an event puts the person on its list as participating
-async function autoRoster(person, name, start, end){
-  if (!peopleWritable() || !attendReady()) return;
-  const to = end || addDays(start, 1);
-  for (const ev of (D().events || []).filter(e => validDate(e.start) && start < evEnd(e) && to > e.start)){
-    const list = rosterOf(ev), pid = person && !person.virtual ? person.id : "";
-    if (list.some(r => (pid && r.personId === pid) || norm(r.name) === norm(name))) continue;
-    await save("attend", { id: newId("attend"), eventId: ev.id, personId: pid, name, role: "participant" });
-  }
+// A workshop booking that overlaps an event puts the person on its list as participating. evId: booked from that event's page.
+function rosterOps(person, type, start, end, evId){
+  if (!person || person.virtual || !peopleWritable() || !attendReady()) return [];
+  return (D().events || []).filter(e => validDate(e.start) && validDate(e.last) && (e.id === evId || (type === "workshop" && !evId)) && overlap(start, end, e.start, evEnd(e)))
+    .filter(e => !(D().attend || []).some(r => r.eventId === e.id && (r.personId === person.id || norm(r.name) === norm(person.name))))
+    .map(e => ({ coll: "attend", doc: { id: newId("attend"), eventId: e.id, personId: person.id, name: person.name, role: "participant" } }));
 }
 
 /* ---------- modals ---------- */
-let modalSubmit = null;
+let modalSubmit = null, modalBusy = false;
 function openModal(title, bodyHtml, footHtml, onSubmit, onInput){
-  modalSubmit = onSubmit;
+  modalSubmit = onSubmit; modalBusy = false;
   $("#modalRoot").innerHTML = `<div class="modal"><div class="scrim" data-act="close-modal"></div>
     <div class="dialog" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <header><h2>${esc(title)}</h2><button class="btn ghost sm" data-act="close-modal">Cancel</button></header>
@@ -1629,13 +1725,21 @@ function openModal(title, bodyHtml, footHtml, onSubmit, onInput){
   if (window.innerWidth > 720){ const first = f.querySelector("input,select,textarea"); if (first) setTimeout(() => first.focus(), 30); }
 }
 async function doSubmit(){
-  if (!modalSubmit) return;
-  const btn = $("#msave"); if (btn) btn.disabled = true;
-  try { if (await modalSubmit() !== false) closeModal(); } finally { if (btn) btn.disabled = false; }
+  if (!modalSubmit || modalBusy) return;
+  modalBusy = true; const mine = modalSubmit, btn = $("#msave"); if (btn) btn.disabled = true;
+  try { if (await mine() !== false && modalSubmit === mine) closeModal(); } finally { if (modalSubmit === mine || !modalSubmit) modalBusy = false; if (btn) btn.disabled = false; }
 }
+// Ask before something with consequences, and say what they are
+function confirmBox({ title, lines, check, action, danger = true, fn }){
+  closeModal();
+  openModal(title, `<ul class="cons">${lines.filter(Boolean).map(l => `<li>${l}</li>`).join("")}</ul>
+    ${(check || []).map(c => `<div class="checks"><label><input type="checkbox" id="${c.id}" ${c.on ? "checked" : ""}>${c.html}</label></div>`).join("")}`,
+    `<span class="grow"></span><button class="btn" type="button" data-act="close-modal">Cancel</button><button class="btn ${danger ? "danger solid" : "primary"}" id="mconfirm" type="button" data-act="modal-save">${esc(action)}</button>`, fn);
+}
+const ticked = id => { const el = document.getElementById(id); return !!(el && el.checked); };
 function closeModal(){
   if (S.fp && !S.fp.saved && !S.demo && S.assets) S.fp.added.forEach(p => { try { S.assets.delete(p); } catch {} });
-  S.fp = null; S.rf = null; $("#modalRoot").innerHTML = ""; modalSubmit = null;
+  S.fp = null; S.rf = null; $("#modalRoot").innerHTML = ""; modalSubmit = null; modalBusy = false;
 }
 function renderFormPhotos(){
   const el = $("#sp-photos"); if (!el || !S.fp) return;
@@ -1690,16 +1794,21 @@ function spaceForm(id){
     <label class="f"><span>Internal notes</span><textarea id="sp-notes" maxlength="2000" placeholder="Only people with access to this tool see this.">${esc(sp.notes)}</textarea></label>
     <label class="f"><span>How it's used</span><select id="sp-kind">${opt([["regular","One party at a time"],["shared","Shared, several parties (tent sites)"],["lastResort","Last resort only"],["residence","Permanent residence"]], sp.residence ? "residence" : kindOf(sp))}</select>
       <small>Last resort spaces are only suggested when nothing else is free, and never shown to visitors.</small></label>
+    <div id="sp-warn"></div>
   `, footer(id ? "Save" : "Add space", id ? "delete-space" : ""), async () => {
     const name = fv("sp-name");
     if (!name){ toast("Give the space a name."); $("#sp-name").focus(); return false; }
+    if (liveSpaces().some(s => s.id !== id && norm(s.name) === norm(name))){ toast(`There's already a space called ${name}.`); $("#sp-name").focus(); return false; }
     if (S.fp && S.fp.uploading){ toast("Wait a moment for the photos to finish uploading."); return false; }
     const ideal = Math.max(0, Math.round(num(fv("sp-ideal")))), max = Math.max(ideal, Math.round(num(fv("sp-max"))));
-    const cond = fv("sp-cond");
-    const body = { ...(id ? sp : {}), id: id || newId("spaces"), name, condition: cond, readyBy: USABLE.has(cond) ? "" : (validDate(fv("sp-ready")) ? fv("sp-ready") : ""),
+    const cond = fv("sp-cond"), kind = fv("sp-kind"), now = id ? space(id) || sp : {}, res = kind === "residence";
+    const group = liveSpaces().filter(s => !isHold(s) && isRes(s) === res);
+    // new spaces, and spaces that become or stop being a home, go to the end of their group
+    const order = id && isRes(now) === res && hasNum(now.order) ? num(now.order) : Math.max(0, ...group.filter(s => s.id !== id).map(s => num(s.order))) + 1;
+    const body = { ...now, id: id || newId("spaces"), name, order, condition: cond, readyBy: USABLE.has(cond) ? "" : (validDate(fv("sp-ready")) ? fv("sp-ready") : ""),
       idealOcc: ideal, maxOcc: max, toMax: fv("sp-tomax"),
       amenities: AMENITIES.map(a => a[0]).filter(k => document.getElementById("am-" + k).checked),
-      publicBlurb: fv("sp-blurb"), notes: fv("sp-notes"), residence: fv("sp-kind") === "residence", kind: ["shared","lastResort"].includes(fv("sp-kind")) ? fv("sp-kind") : "", private: fv("sp-kind") === "lastResort" ? true : !!sp.private && fv("sp-kind") !== "regular" && fv("sp-kind") !== "shared",
+      publicBlurb: fv("sp-blurb"), notes: fv("sp-notes"), residence: fv("sp-kind") === "residence", kind: ["shared","lastResort"].includes(fv("sp-kind")) ? fv("sp-kind") : "", private: kind === "lastResort" ? true : now.kind === "lastResort" ? false : !!now.private,
       photos: S.fp ? S.fp.list.slice() : (Array.isArray(sp.photos) ? sp.photos : []) };
     if (!(await save("spaces", body))) return false;
     if (S.fp){ const gone = S.fp.original.filter(p => !S.fp.list.includes(p)); S.fp.saved = true; if (!S.demo && S.assets) gone.forEach(p => { try { S.assets.delete(p); } catch {} }); }
@@ -1709,24 +1818,119 @@ function spaceForm(id){
     if (!$("#sp-photos").dataset.ready){ $("#sp-photos").dataset.ready = "1"; renderFormPhotos(); }
     const ready = USABLE.has(fv("sp-cond"));
     $("#sp-readywrap").style.visibility = ready ? "hidden" : ""; $("#sp-readyhint").hidden = ready;
+    // what these settings mean for the people booked here and the repairs listed
+    const msgs = [], sts = id ? staysFor(id).filter(x => !x.end || x.end > TODAY).sort(byStart) : [], kind = fv("sp-kind"), by = fv("sp-ready");
+    const list = l => esc(joinNames([...new Set(l.map(personName))]));
+    if (!ready){ const hit = sts.filter(x => !validDate(by) || (x.start > TODAY ? x.start : TODAY) < by); if (hit.length) msgs.push(`${list(hit)} ${hit.length === 1 ? "is" : "are"} booked here ${validDate(by) ? `before ${fmt(by)}` : "while it's not ready"}. They stay on the calendar until you move them.`); }
+    else { const bl = id ? openWork(id).filter(x => x.priority === "blocker") : []; if (bl.length && !USABLE.has(sp.condition)) msgs.push(`${plural(bl.length, "repair", "repairs")} marked as blocking use ${bl.length === 1 ? "is" : "are"} still open.`); }
+    if (id && kind === "residence" && !isRes(sp)){ const g = sts.filter(x => typeOf(personOfStay(x)) !== "resident"); if (g.length) msgs.push(`${list(g)} ${g.length === 1 ? "is" : "are"} booked here and not listed as ${g.length === 1 ? "a resident" : "residents"}.`); }
+    if (id && kind !== "residence"){
+      const max = Math.max(1, num(fv("sp-ideal")), num(fv("sp-max"))), size = l => kind === "shared" ? partyCount(l) : peopleIn(l);
+      const most = Math.max(0, ...[TODAY, ...sts.map(x => x.start)].filter(d => d >= TODAY).map(d => size(sts.filter(x => covers(x, d)))));
+      if (most > max) msgs.push(`${most} ${kind === "shared" ? "parties are" : "people are"} booked here at once, more than the ${max} you've set.`);
+    }
+    $("#sp-warn").innerHTML = msgs.length ? `<div class="warnbox">${msgs.join(" ")}</div>` : "";
   });
   S.modalCtx = { id };
 }
 
+// What booking someone from start to end means for their other stays: nobody sleeps in two places.
+// A resident's own home is left alone, and so is a longer stay that this one sits inside.
+function fitAround(p, start, end, skip, spId){
+  if (!p) return [];
+  const nE = end || FAR;
+  return PX().staysOf(p).filter(o => !skip.has(o.id) && overlap(o.start, o.end, start, end)).map(o => {
+    const sp = spaceOf(o), same = !!sp && sp.id === spId, hold = isHold(sp), oE = o.end || FAR, nm = spName(o);
+    if (isHomeStay(o) && !same) return null;
+    if (same && o.start <= start && oE >= nE) return { inside: true, o };
+    if (!end && o.start > start && !hold && !same) return { keep: true, text: `also booked in ${nm} from ${fmtY(o.start)}` };
+    if (start <= o.start && nE >= oE) return { ops: [{ coll: "stays", id: o.id, del: true }], text: hold ? `no longer waiting for a space` : same ? `joins up with the stay already here, ${range(o)}` : `${nm}, ${range(o)}, is taken off` };
+    if (start <= o.start) return { ops: [{ coll: "stays", doc: { ...o, start: end } }], text: `${nm} starts ${fmtY(end)} instead of ${fmt(o.start)}` };
+    if (nE >= oE) return { ops: [{ coll: "stays", doc: { ...o, end: start } }], text: `${nm} ends ${fmtY(start)}${o.end ? ` instead of ${fmt(o.end)}` : ""}` };
+    if (hold) return { ops: [{ coll: "stays", doc: { ...o, end: start } }, { coll: "stays", doc: { ...o, id: newId("stays"), start: end } }], text: `still waiting for a space before and after` };
+    return { keep: true, text: `keeps ${nm} meanwhile` };
+  }).filter(Boolean);
+}
+// Anything to know about putting hc more people in a space for these dates
+function spaceWarnings(sp, from, end, hc, ex, sharing){
+  if (!sp || isHold(sp) || isGone(sp)) return [];
+  const a = from > TODAY ? from : TODAY, b = end || addDays(a, 60), n = Math.min(400, diff(a, b)), msgs = [], who = new Set(), max = Math.max(1, maxOf(sp));
+  let nr = 0, bk = 0, clash = 0, first = "", over = 0, most = hc, home = 0;
+  for (let i = 0; i < n; i++){
+    const d = addDays(a, i);
+    if (notReadyOn(sp, d)){ nr++; continue; }
+    if (blockedOn(sp, d)){ bk++; continue; }
+    const others = partiesOn(sp, d, ex); if (!others.length) continue;
+    if (isRes(sp)){ home++; others.forEach(x => who.add(personName(x))); continue; }
+    const all = peopleIn(others) + hc;
+    if (isShared(sp)){ if (partyCount(others) >= max){ clash++; first = first || d; } }
+    else if (isLast(sp) || sharing){ if (all > max){ over++; most = Math.max(most, all); first = first || d; } }
+    else { clash++; first = first || d; others.forEach(x => who.add(personName(x))); }
+  }
+  const nights = k => plural(k, "night", "nights"), names = joinNames([...who]);
+  if (nr) msgs.push(`${sp.name} isn't ready for ${nr} of these nights${validDate(sp.readyBy) ? ` (expected ${fmt(sp.readyBy)})` : ""}.`);
+  if (bk) msgs.push(`It's closed for repairs on ${nights(bk)}.`);
+  if (home) msgs.push(`${names} ${who.size === 1 ? "is" : "are"} home on ${nights(home)}.`);
+  if (clash) msgs.push(isShared(sp) ? `All ${max} sites are taken on ${nights(clash)}, from ${fmt(first)}.` : `${names} ${who.size === 1 ? "is" : "are"} already in ${sp.name} on ${clash} of these nights, from ${fmt(first)}.`);
+  if (over) msgs.push(`That makes ${most} people in ${sp.name}, which fits ${max}, on ${nights(over)} from ${fmt(first)}.`);
+  else if (capOf(sp) && !isShared(sp) && hc > max) msgs.push(`${sp.name} fits at most ${max}.`);
+  if (isLast(sp)) msgs.push(`${sp.name} is a last-resort space.`);
+  return msgs;
+}
+// The People record for a name: found, or made. Someone with a stay ahead is no longer "dates unknown".
+function personFor(name, type, { p0, setType, dated } = {}){
+  const p = p0 && norm(p0.name) === norm(name) ? p0 : findPerson(name);
+  if (!peopleWritable()) return { p, ops: [] };
+  if (!p || p.virtual){
+    const np = { id: newId("people"), name: p ? p.name : name, type: p && !setType ? typeOf(p) : type, status: "confirmed", description: "", contact: "", arrival: "", when: "" };
+    const ops = [{ coll: "people", doc: np }];
+    if (p) PX().rawOf(p).forEach(s => ops.push({ coll: "stays", doc: { ...s, personId: np.id, name: np.name, category: np.type } }));
+    return { p: np, ops, isNew: true };
+  }
+  const up = { ...p };
+  if (setType) up.type = type;
+  if (dated){ if (p.status === "coming") up.status = "confirmed"; if (p.when) up.when = ""; }
+  return { p: up, ops: up.type !== p.type || up.status !== p.status || (up.when || "") !== (p.when || "") ? [{ coll: "people", doc: up }] : [] };
+}
+
 function stayForm(id, preset = {}){
-  const st = id ? D().stays.find(x => x.id === id) : { headcount: 1, status: "confirmed", start: TODAY, end: addDays(TODAY, 7), ...preset };
-  if (!st) return;
-  const sps = sortedSpaces();
+  const st0 = id ? D().stays.find(x => x.id === id) : { headcount: 1, status: "confirmed", start: TODAY, end: addDays(TODAY, 7), ...preset };
+  if (!st0) return;
+  const st = { ...st0 }, sps = sortedSpaces();
   if (!sps.length){ toast("Add a space first."); return; }
-  if (!st.spaceId) st.spaceId = sps[0].id;
+  if (id){ const cur = spaceOf(st0); if (cur){ st.spaceId = cur.id; if (isGone(cur)) sps.push({ ...cur, name: cur.name + " (deleted)" }); } }
+  if (!sps.some(s => s.id === st.spaceId)) st.spaceId = (holdSpace() || sps[0]).id;
   const oldSp = id ? space(st.spaceId) : null;
-  const p0 = id ? personOfStay(st) : (st.personId ? personById(st.personId) : null);
+  const p0 = id ? personOfStay(st0) : (st.personId ? personById(st.personId) : null);
   const name0 = p0 ? p0.name : (st.name || ""), type0 = p0 ? typeOf(p0) : (TYPE_KEYS.has(st.category) ? st.category : "guest");
-  const mates = id && st.party ? activeStays().filter(x => x.party === st.party && x.id !== st.id && x.start === st.start && (x.end || "") === (st.end || "")) : [];
+  const mates = id && st.party ? activeStays().filter(x => x.party === st.party && x.id !== st.id && x.spaceId === st0.spaceId && x.start === st.start && (x.end || "") === (st.end || "")) : [];
+  const evFrom = preset.evId ? eventById(preset.evId) : null;
   let typeTouched = false;
   $("#peopleNames").innerHTML = PX().list.map(p => `<option value="${esc(p.name)}"></option>`).join("");
+  // Everything the form means right now: used for the warnings and for saving, so they always agree
+  const read = () => {
+    const raw = fv("st-name"), names = id ? [raw].filter(Boolean) : splitNames(raw), start = fv("st-start"), end = fv("st-end"), spId = fv("st-space"), sp = space(spId);
+    const found = names.map(nm => p0 && norm(p0.name) === norm(nm) ? p0 : findPerson(nm)), fresh = names.filter((nm, k) => !found[k]);
+    const okDates = validDate(start) && (!end || (validDate(end) && end > start));
+    const moving = !!id && spId !== st.spaceId && st.start < TODAY && (!st.end || st.end > TODAY);
+    const mf = fv("st-movefrom"), from = moving && validDate(mf) && mf > start ? mf : start;
+    const follow = mates.length && ticked("st-follow") ? mates : [];
+    const team = [...found.filter(Boolean), ...follow.map(personOfStay).filter(Boolean)];
+    const skip = new Set([id, ...follow.map(m => m.id)].filter(Boolean)), ex = { id, people: new Set(team.map(p => p.id)) };
+    const own = names.length > 1 ? names.length : Math.max(1, Math.round(num(fv("st-hc"), 1)));
+    // people of the same booking who stay behind in the chosen space still take up room
+    const there = okDates && sp ? staysFor(spId).filter(x => overlap(x.start, x.end, from, end)) : [];
+    const kept = st.party ? there.filter(x => x.party === st.party && !skip.has(x.id) && !ex.people.has(personKey(x))) : [];
+    if (kept.length || follow.length) ex.party = st.party;
+    const others = there.filter(x => !skip.has(x.id) && !ex.people.has(personKey(x)) && !(ex.party && x.party === ex.party));
+    const canShare = !!others.length && sp && !isRes(sp) && !isHold(sp) && !isShared(sp) && !isLast(sp) && !isGone(sp);
+    const pairs = [...found.filter(Boolean).map(p => [p, id]), ...follow.map(m => [personOfStay(m), m.id]).filter(x => x[0])];
+    const around = okDates ? pairs.flatMap(([p, own]) => fitAround(p, from, end, new Set([own]), spId).map(a => ({ ...a, p }))) : [];
+    return { raw, names, found, fresh, start, end, spId, sp, okDates, moving, mf, from, follow, team, skip, ex, hc: own + follow.length + peopleIn(kept), kept, others, canShare, share: canShare && ticked("st-share"), around, fix: ticked("st-fix") };
+  };
   openModal(id ? "Edit stay" : "New stay", `
     <label class="f"><span>Who</span><input id="st-name" list="peopleNames" value="${esc(name0)}" placeholder="${id ? "Name" : "Name, or several: Mickey and Leah"}" maxlength="120" autocomplete="off"><small class="sub" id="st-who"></small></label>
+    <div id="st-like" class="fits"></div>
     <div class="f2">
       <label class="f"><span>Space</span><select id="st-space">${sps.map(sp => `<option value="${esc(sp.id)}"${sp.id === st.spaceId ? " selected" : ""}>${esc(sp.name)}</option>`).join("")}</select></label>
       <label class="f"><span>Type</span><select id="st-type">${opt(TYPES, type0)}</select></label>
@@ -1737,155 +1941,236 @@ function stayForm(id, preset = {}){
     </div>
     ${mates.length ? `<div class="checks"><label><input type="checkbox" id="st-follow" checked>Same changes for ${esc(joinNames(mates.map(personName)))}</label></div>` : ""}
     <label class="f" id="st-movewrap" hidden><span>Moving on</span><input id="st-movefrom" type="date" value="${TODAY}">
-      <small>Nights before this date stay in ${esc(oldSp ? oldSp.name : "the current space")}. Both parts stay linked to ${esc(st.name || "this person")}.</small></label>
+      <small>Nights before this date stay in ${esc(oldSp ? oldSp.name : "the current space")}.</small></label>
     <div id="st-fits" class="fits"></div>
     <div id="st-warn"></div>
+    <div class="checks" id="st-sharewrap" hidden><label><input type="checkbox" id="st-share"><span id="st-sharewho"></span></label></div>
+    <div class="checks" id="st-fixwrap" hidden><label><input type="checkbox" id="st-fix" checked><span id="st-fixwho"></span></label></div>
     <div class="f2">
       <label class="f" id="st-hcwrap"><span>People</span><input id="st-hc" type="number" min="1" max="50" inputmode="numeric" value="${heads(st)}"></label>
       <label class="f"><span>Status</span><select id="st-status">${opt([["confirmed","Confirmed"],["hold","On hold"]], st.status)}</select></label>
     </div>
     <label class="f"><span>Notes</span><textarea id="st-notes" maxlength="1000">${esc(st.notes)}</textarea></label>
   `, footer(id ? "Save" : "Book", id ? "delete-stay" : ""), async () => {
-    const raw = fv("st-name"), names = id ? [raw].filter(Boolean) : splitNames(raw), start = fv("st-start"), end = fv("st-end");
-    if (!names.length){ toast("Add who is staying."); $("#st-name").focus(); return false; }
-    if (!validDate(start)){ toast("Pick an arrival date."); return false; }
-    if (end && end <= start){ toast("Leaving has to be after arriving."); return false; }
-    const type = fv("st-type"), spId = fv("st-space"), status = fv("st-status"), notes = fv("st-notes");
-    const hc = names.length === 1 ? Math.max(1, Math.round(num(fv("st-hc"), 1))) : 1;
-    if (!id){
-      const party = names.length > 1 ? newId("stays") : "";
-      for (const nm of names){
-        const person = await ensurePerson(nm, type, names.length === 1 ? p0 : null);
-        const b = { id: newId("stays"), name: person ? person.name : nm, personId: person && !person.virtual ? person.id : "", spaceId: spId, category: type, start, end: end || "", headcount: hc, status, notes, party };
-        if (!(await save("stays", b))) return false;
-        if (type === "workshop") await autoRoster(person, b.name, start, end);
-      }
-      toast(names.length > 1 ? `Booked ${joinNames(names)}` : "Booked");
-      return;
+    const f = read(), type = fv("st-type"), status = fv("st-status"), notes = fv("st-notes");
+    if (!f.names.length){ toast("Add who is staying."); $("#st-name").focus(); return false; }
+    if (!validDate(f.start)){ toast("Pick an arrival date."); return false; }
+    if (!f.okDates){ toast("Leaving has to be after arriving."); return false; }
+    if (f.moving && (!validDate(f.mf) || f.mf < f.start || (f.end && f.mf >= f.end))){ toast("Pick a moving date between arriving and leaving."); return false; }
+    if (isGone(f.sp) && (!f.end || f.end > TODAY)){ toast(`${f.sp ? f.sp.name : "That space"} was deleted. Pick another space for nights from today on.`, 5000); return false; }
+    const live = id ? D().stays.find(x => x.id === id) : null;
+    if (id && !live){ toast("This stay was deleted in the meantime."); return; }
+    const dup = f.around.find(a => a.inside);
+    if (dup){ toast(`${dup.p.name} already has ${spName(dup.o)} on all of those nights.`, 5000); return false; }
+    const ops = [], ahead = !f.end || f.end > TODAY, hc = f.names.length === 1 ? Math.max(1, Math.round(num(fv("st-hc"), 1))) : 1;
+    const who = f.names.map((nm, k) => personFor(nm, type, { p0: f.found[k], setType: !f.found[k] || (typeTouched && f.names.length === 1), dated: ahead }));
+    who.forEach(w => ops.push(...w.ops));
+    // adjust the same people's other stays
+    if (f.fix) f.around.forEach(a => (a.ops || []).forEach(o => ops.push(o.doc ? { ...o, doc: { ...o.doc, ...(ops.find(q => q.coll === "stays" && q.doc && q.doc.id === o.doc.id) ? { personId: ops.find(q => q.coll === "stays" && q.doc && q.doc.id === o.doc.id).doc.personId } : {}) } } : o)));
+    // who shares the space with whom
+    let party = f.names.length > 1 ? newId("stays") : id && (f.kept.length || f.follow.length) ? st.party : "";
+    if (id && !party && st.party && f.spId === st.spaceId && !f.moving) party = st.party;
+    if (f.share){
+      party = (f.others.find(o => o.party) || {}).party || party || newId("stays");
+      f.others.filter(o => o.party !== party).forEach(o => ops.push({ coll: "stays", doc: { ...D().stays.find(x => x.id === o.id), party } }));
     }
-    const person = await ensurePerson(raw, type, p0);
-    const body = { ...st, name: person ? person.name : raw, personId: person && !person.virtual ? person.id : (st.personId || ""), spaceId: spId, category: type, start, end: end || "", headcount: hc, status, notes };
-    const follow = mates.length && $("#st-follow") && $("#st-follow").checked ? mates : [];
-    const who = joinNames([body.name, ...follow.map(personName)]);
-    const mf = fv("st-movefrom");
-    if (!$("#st-movewrap").hidden && validDate(mf) && mf > start && (!end || mf < end)){
-      const toSp = space(spId);
-      for (const t of [body, ...follow.map(m => ({ ...m, spaceId: spId, start, end: end || "", status }))]){
-        if (!(await save("stays", { ...t, spaceId: st.spaceId, end: mf }))) return false;
-        if (!(await save("stays", { ...t, id: newId("stays"), start: mf }))) return false;
-      }
-      toast(`${who} ${follow.length ? "move" : "moves"} to ${toSp ? toSp.name : "the new space"} on ${fmt(mf)}`);
-      return;
-    }
-    if (!(await save("stays", body))) return false;
-    for (const m of follow){ if (!(await save("stays", { ...m, spaceId: spId, start, end: end || "", status }))) return false; }
-    if (type === "workshop") await autoRoster(person, body.name, start, end);
-    toast(body.spaceId !== st.spaceId ? `${follow.length ? who + " moved" : "Moved"} to ${space(body.spaceId).name}` : "Stay updated");
+    const base = who.map((w, k) => ({ ...(live || {}), id: id || newId("stays"), name: w.p ? w.p.name : f.names[k], personId: w.p && !w.p.virtual ? w.p.id : "", spaceId: f.spId, category: w.p ? typeOf(w.p) : type, start: f.start, end: f.end || "", headcount: hc, status, notes, party }));
+    const all = [...base, ...f.follow.map(m => ({ ...(D().stays.find(x => x.id === m.id) || m), spaceId: f.spId, start: f.start, end: f.end || "", status, party }))];
+    const split = f.moving && f.mf > f.start;
+    all.forEach(d => {
+      if (split){ ops.push({ coll: "stays", doc: { ...d, spaceId: st0.spaceId, end: f.mf, party: st.party || "" } }, { coll: "stays", doc: { ...d, id: newId("stays"), start: f.mf } }); }
+      else ops.push({ coll: "stays", doc: d });
+    });
+    base.forEach((d, k) => ops.push(...rosterOps(who[k].p, d.category, f.start, f.end, preset.evId)));
+    const nm = joinNames(all.map(d => d.name)), many = all.length > 1, to = f.sp ? f.sp.name : "Needs a space";
+    const msg = !id ? `Booked ${nm}` : split ? `${nm} ${many ? "move" : "moves"} to ${to} on ${fmt(f.mf)}` : f.spId !== st.spaceId ? `${nm} moved to ${to}` : "Stay updated";
+    if (!(await applyOps(ops, { msg, undo: true }))) return false;
   }, e => {
     const tgt = e && e.target && e.target.id;
     if (tgt === "st-type") typeTouched = true;
-    const typed = fv("st-name"), list = id ? [typed].filter(Boolean) : splitNames(typed);
-    const found = list.map(nm => p0 && norm(p0.name) === norm(nm) ? p0 : findPerson(nm)), fresh = list.filter((nm, k) => !found[k]);
-    if (tgt === "st-name" && found[0] && !typeTouched) $("#st-type").value = typeOf(found[0]);
-    $("#st-who").textContent = (list.length > 1 ? `Books ${joinNames(list)} together, sharing the space. ` : "") + (fresh.length ? `New to People: ${joinNames(fresh)}.` : "");
-    $("#st-hcwrap").style.visibility = list.length > 1 ? "hidden" : "";
-    const spId = fv("st-space"), start = fv("st-start"), end = fv("st-end"), hc = list.length > 1 ? list.length : Math.max(1, num(fv("st-hc"), 1));
-    const moving = !!id && spId !== st.spaceId && st.start < TODAY && (!st.end || st.end > TODAY);
-    $("#st-movewrap").hidden = !moving;
-    const from = moving && validDate(fv("st-movefrom")) && fv("st-movefrom") > start ? fv("st-movefrom") : start;
-    const box = $("#st-warn"), fits = $("#st-fits"), sp = space(spId);
-    if (!sp || !validDate(start) || (end && end <= start)){ box.innerHTML = ""; fits.innerHTML = ""; return; }
-    const to = end || addDays(from, 60);
-    // which spaces have room for these dates (one party per space; last resort only when nothing else fits)
-    const n = diff(from, to), fitsAll = s => fitFor(s, from, to, hc, id).ok === n;
-    let ok = sortedSpaces().filter(s => s.id !== spId && !isRes(s) && !isHold(s) && !isLast(s) && fitsAll(s)), lastOnly = false;
-    if (!ok.length){ ok = sortedSpaces().filter(s => s.id !== spId && isLast(s) && fitsAll(s)); lastOnly = ok.length > 0; }
-    const lead = lastOnly ? "Only a last-resort space is free" : isHold(sp) ? "Free for these dates" : "Also free";
-    fits.innerHTML = ok.length ? `<span class="hint">${lead}${end ? "" : " for the next 60 days"}:</span>` + ok.slice(0, 8).map(s => `<button type="button" class="fitchip${isLast(s) ? " lastchip" : ""}" data-act="pick-space" data-id="${esc(s.id)}">${esc(s.name)}</button>`).join("")
-      + (hc > 1 && !lastOnly ? `<span class="hint" style="flex-basis:100%">For ${hc} people. Check each space's notes for what a couple or second bed needs.</span>` : "") : "";
-    if (isHold(sp)){ box.innerHTML = ""; return; }
-    // problems in the chosen space
-    const bl = blocksFor(spId), who = new Set();
-    let clash = 0, firstClash = "", nr = 0, bk = 0;
-    for (let i = 0; i < Math.min(n, 365); i++){
-      const d = addDays(from, i);
-      if (notReadyOn(sp, d)){ nr++; continue; }
-      if (bl.some(b => b.start <= d && d < b.end)){ bk++; continue; }
-      const others = partiesOn(sp, d, id);
-      if (isShared(sp) ? partyCount(others) >= Math.max(1, maxOf(sp)) : isLast(sp) ? peopleIn(others) + hc > Math.max(1, maxOf(sp)) : others.length){ clash++; if (!firstClash) firstClash = d; others.forEach(x => who.add(personName(x))); }
-    }
-    const msgs = [];
-    if (nr) msgs.push(`${esc(sp.name)} isn't ready for ${nr} of these nights${validDate(sp.readyBy) ? ` (expected ${fmt(sp.readyBy)})` : ""}.`);
-    if (bk) msgs.push(`It's closed for repairs on ${bk} ${bk === 1 ? "night" : "nights"}.`);
-    if (clash) msgs.push(isLast(sp) ? `That's more than ${maxOf(sp)} people in ${esc(sp.name)} on ${clash} ${clash === 1 ? "night" : "nights"}, from ${fmt(firstClash)}.` : isShared(sp) ? `All ${maxOf(sp)} sites are taken on ${clash} ${clash === 1 ? "night" : "nights"}, from ${fmt(firstClash)}.` : `${esc([...who].join(", "))} ${who.size === 1 ? "is" : "are"} already in ${esc(sp.name)} on ${clash} of these nights, from ${fmt(firstClash)}.`);
-    if (!isShared(sp) && hc > Math.max(1, maxOf(sp))) msgs.push(`${esc(sp.name)} fits at most ${Math.max(1, maxOf(sp))}.`);
-    if (isLast(sp)) msgs.push(`${esc(sp.name)} is a last-resort space.`);
-    box.innerHTML = msgs.length ? `<div class="warnbox">${msgs.join(" ")} You can still save it.</div>` : "";
+    let f = read();
+    if (tgt === "st-name" && !typeTouched) $("#st-type").value = f.fresh.length || !f.found[0] ? type0 : typeOf(f.found[0]);
+    const typeNow = label(TYPES, fv("st-type")).toLowerCase(), reassign = id && p0 && f.names.length && norm(f.names[0]) !== norm(p0.name);
+    $("#st-who").textContent = [
+      f.names.length > 1 ? `Books ${joinNames(f.names)} together, sharing the space.` : "",
+      reassign ? `Gives this stay to ${f.found[0] ? f.found[0].name : "a new person, " + f.names[0]}. To correct ${p0.name}'s name, edit ${p0.name} in People.` : f.fresh.length ? `New to People${f.names.length > f.fresh.length || f.fresh.length > 1 ? `: ${joinNames(f.fresh)}` : ""}, as ${typeNow}.` : "",
+      evFrom && f.names.length && !f.found.every(p => p && rolesOf(p).some(r => r.eventId === evFrom.id)) ? `Also added to ${evFrom.name}.` : "",
+    ].filter(Boolean).join(" ");
+    const like = f.fresh.flatMap(nm => likeName(nm).slice(0, 3).map(p => [nm, p]));
+    $("#st-like").innerHTML = like.length ? `<span class="hint">Did you mean</span>` + like.map(([nm, p]) => `<button type="button" class="fitchip" data-act="pick-name" data-from="${esc(nm)}" data-to="${esc(p.name)}">${esc(p.name)}</button>`).join("") : "";
+    $("#st-hcwrap").style.visibility = f.names.length > 1 ? "hidden" : "";
+    $("#st-movewrap").hidden = !f.moving;
+    const box = $("#st-warn"), fits = $("#st-fits"), shareW = $("#st-sharewrap"), fixW = $("#st-fixwrap");
+    if (!f.sp || !f.okDates){ box.innerHTML = ""; fits.innerHTML = ""; shareW.hidden = true; fixW.hidden = true; return; }
+    // other spaces with room for these dates
+    const past = f.end && f.end <= TODAY, a = f.from > TODAY ? f.from : TODAY, to = f.end || addDays(a, 60), n = past ? 0 : diff(a, to);
+    const fitsAll = s => fitFor(s, a, to, f.hc, f.ex).ok === n;
+    let ok = n ? sortedSpaces(realSpaces()).filter(s => s.id !== f.spId && !isRes(s) && !isLast(s) && fitsAll(s)) : [], lastOnly = false;
+    if (n && !ok.length){ ok = sortedSpaces(realSpaces()).filter(s => s.id !== f.spId && isLast(s) && fitsAll(s)); lastOnly = ok.length > 0; }
+    const lead = lastOnly ? "Only a last-resort space is free" : isHold(f.sp) ? "Free for these dates" : "Also free";
+    fits.innerHTML = ok.length ? `<span class="hint">${lead}${f.end ? "" : " for the next 60 days"}:</span>` + ok.slice(0, 8).map(s => `<button type="button" class="fitchip${isLast(s) ? " lastchip" : ""}" data-act="pick-space" data-id="${esc(s.id)}">${esc(s.name)}</button>`).join("")
+      + (f.hc > 1 && !lastOnly ? `<span class="hint" style="flex-basis:100%">For ${f.hc} people. Check each space's notes for what a couple or second bed needs.</span>` : "") : "";
+    shareW.hidden = !f.canShare;
+    if (f.canShare) $("#st-sharewho").textContent = `Sharing with ${joinNames([...new Set(f.others.map(personName))])}, as one booking`;
+    const adj = f.around.filter(x => x.ops), keep = f.around.filter(x => x.keep || x.inside), named = f.team.length > 1;
+    fixW.hidden = !adj.length;
+    $("#st-fixwho").innerHTML = adj.length ? `Adjust ${named ? "their" : esc(adj[0].p.name) + "'s"} other ${adj.length === 1 ? "stay" : "stays"} to match: ${adj.map(x => esc((named ? x.p.name + ", " : "") + x.text)).join("; ")}` : "";
+    const msgs = past ? [] : spaceWarnings(f.sp, f.from, f.end, f.hc, f.ex, f.share);
+    keep.forEach(x => msgs.push(x.inside ? `${x.p.name} already has ${spName(x.o)} on all of these nights.` : `${x.p.name} ${x.text}.`));
+    if (!f.fix) adj.forEach(x => msgs.push(`${x.p.name} would be in two places at once.`));
+    box.innerHTML = msgs.length ? `<div class="warnbox">${msgs.map(esc).join(" ")}${keep.some(x => x.inside) ? "" : " You can still save it."}</div>` : "";
   });
   S.modalCtx = { id };
 }
-
-// Find or create the People record a stay belongs to
-async function ensurePerson(name, type, p0){
-  let p = p0 && norm(p0.name) === norm(name) ? p0 : findPerson(name);
-  if (!peopleWritable()) return p;
-  if (p && !p.virtual){ if (p.type !== type) await save("people", { ...p, type }); return p; }
-  const np = { id: newId("people"), name: p ? p.name : name, type, status: "confirmed", description: "", contact: "", arrival: "", when: "" };
-  return (await save("people", np)) ? np : p;
+const rangeShort = x => `${spName(x)}, ${range(x)}`;
+function askDeleteStay(id){
+  const st = D().stays.find(x => x.id === id); if (!st) return closeModal();
+  const p = personOfStay(st), nm = personName(st);
+  const mates = st.party ? activeStays().filter(x => x.party === st.party && x.id !== st.id && x.spaceId === st.spaceId && x.start === st.start && (x.end || "") === (st.end || "")) : [], mateOn = ticked("st-follow");
+  const evs = p ? rolesOf(p).map(r => ({ r, ev: eventById(r.eventId) })).filter(x => x.ev && x.ev.last >= TODAY && overlap(st.start, st.end, x.ev.start, evEnd(x.ev)) && !PX().staysOf(p).some(o => o.id !== st.id && overlap(o.start, o.end, x.ev.start, evEnd(x.ev)))) : [];
+  confirmBox({ title: "Delete this stay?", action: "Delete", lines: [`<b>${esc(nm)}</b> in ${esc(rangeShort(st))}`, p && !p.virtual ? `${esc(nm)} stays in People${PX().staysOf(p).length === 1 ? ", with no dates" : ""}.` : ""],
+    check: [...(mates.length ? [{ id: "cf-mates", on: mateOn, html: `Delete it for ${esc(joinNames(mates.map(personName)))} too` }] : []), ...(evs.length ? [{ id: "cf-roles", on: false, html: `Also take ${esc(nm)} off ${esc(joinNames(evs.map(x => x.ev.name)))}` }] : [])],
+    fn: async () => {
+      const gone = [st, ...(ticked("cf-mates") ? mates : [])], ops = gone.map(x => ({ coll: "stays", id: x.id, del: true }));
+      if (ticked("cf-roles")) evs.forEach(x => ops.push({ coll: "attend", id: x.r.id, del: true }));
+      return applyOps(ops, { msg: gone.length > 1 ? "Stays deleted" : "Stay deleted", undo: true });
+    } });
 }
+
 function personForm(pid){
   const p = pid ? personById(pid) : { type: "guest", status: "confirmed" };
   if (!p) return;
-  const sts = pid ? PX().staysOf(p) : [], sps = sortedSpaces(), hold = D().spaces.find(isHold);
+  const sts = pid ? PX().staysOf(p) : [], ahead = sts.filter(x => !x.end || x.end > TODAY), held = ahead.filter(x => x.status === "hold"), sps = sortedSpaces(), hold = holdSpace();
   openModal(pid ? "Edit person" : "New person", `
-    <label class="f"><span>Name</span><input id="pp-name" value="${esc(p.name)}" placeholder="Person, couple or family" maxlength="80"></label>
+    <label class="f"><span>Name</span><input id="pp-name" value="${esc(p.name)}" placeholder="${pid ? "Name" : "Name, or several: Mickey and Leah"}" maxlength="${pid ? 80 : 160}"><small class="sub" id="pp-who"></small></label>
     <div class="f2">
       <label class="f"><span>Type</span><select id="pp-type">${opt(TYPES, typeOf(p))}</select></label>
-      <label class="f"><span>Status</span><select id="pp-status">${opt(PSTATUS, PSTATUS.some(s => s[0] === p.status) ? p.status : "confirmed")}</select></label>
+      <label class="f"><span>Status</span><select id="pp-status">${opt(PSTATUS.filter(s => s[0] !== "coming" || !ahead.length), PSTATUS.some(s => s[0] === p.status) && !(p.status === "coming" && ahead.length) ? p.status : "confirmed")}</select></label>
     </div>
+    ${held.length ? `<div class="checks" id="pp-heldwrap" hidden><label><input type="checkbox" id="pp-held" checked>Also confirm ${held.length === 1 ? "the stay" : `the ${held.length} stays`} on hold: ${esc(held.map(rangeShort).join("; "))}</label></div>` : ""}
     <label class="f"><span>Description <small>(optional)</small></span><textarea id="pp-desc" maxlength="1000" placeholder="Role, what they're here for, anything worth knowing">${esc(p.description)}</textarea></label>
     <div class="f2">
       <label class="f"><span>Contact <small>(optional)</small></span><input id="pp-contact" value="${esc(p.contact)}" placeholder="Phone or email" maxlength="160"></label>
       <label class="f"><span>Arrival</span><input id="pp-arrival" value="${esc(p.arrival)}" placeholder="Flight, pickup" maxlength="200"></label>
     </div>
-    ${sts.length ? `<div class="f"><span>Dates</span><small>${sts.map(x => `${esc(spName(x))}, ${fmt(x.start)} – ${x.end ? fmt(x.end) : "no end date"}`).join(" · ")}. Change these from the stay.</small></div>` : `
-    <div class="fieldset"><span>Dates</span>
+    ${ahead.length ? `<div class="f"><span>Dates</span><small>${esc(ahead.map(rangeShort).join(" · "))}. Change these from the stay.</small></div>` : `
+    <div class="fieldset"><span>${sts.length ? "Next visit" : "Dates"}</span>
       <div class="f2"><label class="f"><small>Arrives</small><input id="pp-start" type="date"></label><label class="f"><small>Leaves</small><input id="pp-end" type="date"></label></div>
       <label class="f" id="pp-spacewrap" hidden><small>Space</small><select id="pp-space">${sps.map(s => `<option value="${esc(s.id)}"${hold && s.id === hold.id ? " selected" : ""}>${esc(s.name)}</option>`).join("")}</select></label>
+      <div id="pp-warn"></div>
       <label class="f" id="pp-whenwrap"><small>Or roughly, if the dates aren't known</small><input id="pp-when" value="${esc(p.when)}" placeholder="e.g. early January, sometime in spring" maxlength="80"></label>
     </div>`}
   `, footer(pid ? "Save" : "Add person", pid ? "delete-person" : ""), async () => {
-    const name = fv("pp-name");
-    if (!name){ toast("Add a name."); $("#pp-name").focus(); return false; }
+    const raw = fv("pp-name"), names = pid ? [raw].filter(Boolean) : splitNames(raw);
+    if (!names.length){ toast("Add a name."); $("#pp-name").focus(); return false; }
     if (!peopleWritable()){ toast(SCRIPT_MSG, 7000); return false; }
-    const start = fv("pp-start"), end = fv("pp-end"), dated = validDate(start);
+    const start = fv("pp-start"), end = fv("pp-end"), dated = validDate(start), type = fv("pp-type");
     if (end && (!dated || end <= start)){ toast(dated ? "Leaving has to be after arriving." : "Add the arrival date too."); return false; }
-    const dup = findPerson(name);
+    const dup = names.map(findPerson).find(d => d && d.id !== p.id);
     if (!pid && dup){ toast(`${dup.name} is already in People.`); return false; }
+    if (pid && dup && !dup.virtual && !p.virtual){ mergePerson(p, dup); return false; }
     let status = fv("pp-status"); if (dated && status === "coming") status = "confirmed";
-    const id = pid && !p.virtual ? p.id : newId("people");
-    const body = { ...(pid && !p.virtual ? p : {}), id, name, type: fv("pp-type"), status, description: fv("pp-desc"), contact: fv("pp-contact"), arrival: fv("pp-arrival"), when: dated ? "" : fv("pp-when") };
-    delete body.virtual;
-    if (!(await save("people", body))) return false;
-    for (const st of sts) if (st.personId !== id || st.name !== name || st.category !== body.type) await save("stays", { ...st, personId: id, name, category: body.type });
-    if (dated) await save("stays", { id: newId("stays"), name, personId: id, spaceId: fv("pp-space"), category: body.type, start, end: validDate(end) ? end : "", headcount: 1, status: status === "deciding" ? "hold" : "confirmed", notes: "" });
-    if (S.openPerson) S.openPerson = id;
-    toast(pid ? "Saved" : dated ? `${name} added to the calendar` : `${name} added`);
+    const live = pid && !p.virtual ? personById(p.id) : {};
+    if (pid && !live){ toast(`${p.name} was deleted in the meantime.`); return; }
+    const fields = { type, status, description: fv("pp-desc"), contact: fv("pp-contact"), arrival: fv("pp-arrival"), when: dated || ahead.length ? "" : fv("pp-when") };
+    const party = dated && names.length > 1 ? newId("stays") : "", ops = [];
+    const ids = names.map(name => {
+      const id = pid && !p.virtual ? p.id : newId("people"), body = { ...live, ...fields, id, name };
+      delete body.virtual; ops.push({ coll: "people", doc: body });
+      // the name and type follow through to their stays and event roles
+      if (pid) [...PX().rawOf(p), ...(dup && dup.virtual ? PX().rawOf(dup) : [])].forEach(st => {
+        const doc = { ...st, personId: id, name, category: type }; if (st.status === "hold" && status === "confirmed" && ticked("pp-held") && !$("#pp-heldwrap").hidden && held.some(h => h.id === st.id)) doc.status = "confirmed";
+        if (["personId", "name", "category", "status"].some(k => (st[k] || "") !== doc[k])) ops.push({ coll: "stays", doc });
+      });
+      if (pid) rolesOf(p).forEach(r => { if (r.name !== name || r.personId !== id) ops.push({ coll: "attend", doc: { ...r, personId: id, name } }); });
+      if (dated){
+        ops.push({ coll: "stays", doc: { id: newId("stays"), name, personId: id, spaceId: fv("pp-space"), category: type, start, end: validDate(end) ? end : "", headcount: 1, status: status === "deciding" ? "hold" : "confirmed", notes: "", party } });
+        ops.push(...rosterOps(body, type, start, end));
+      }
+      return id;
+    });
+    const nm = joinNames(names);
+    if (S.openPerson && pid) S.openPerson = ids[0];
+    if (!(await applyOps(ops, { msg: pid ? "Saved" : dated ? `${nm} added to the calendar` : `${nm} added`, undo: !pid }))) return false;
   }, () => {
+    const names = pid ? [] : splitNames(fv("pp-name")), w = $("#pp-heldwrap");
+    $("#pp-who").textContent = names.length > 1 ? `Adds ${names.length} people: ${joinNames(names)}.` : "";
+    if (w) w.hidden = !(p.status === "deciding" && fv("pp-status") === "confirmed");
     const s = $("#pp-start"); if (!s) return;
-    const dated = validDate(s.value);
+    const dated = validDate(s.value), end = fv("pp-end"), ok = dated && (!end || end > s.value);
     $("#pp-spacewrap").hidden = !dated; $("#pp-whenwrap").hidden = dated;
+    const msgs = ok && (!end || end > TODAY) ? spaceWarnings(space(fv("pp-space")), s.value, end, Math.max(1, names.length), pid ? { people: new Set([p.id]) } : null) : [];
+    $("#pp-warn").innerHTML = msgs.length ? `<div class="warnbox">${msgs.map(esc).join(" ")} You can still save it.</div>` : "";
   });
   S.modalCtx = { id: pid };
 }
+// Put a stay beside others of the same person: any that overlap it in the same space become one stay
+function foldStay(one, kept){
+  const ops = [];
+  for (let hit; (hit = kept.findIndex(k => k.id !== one.id && k.spaceId === one.spaceId && overlap(k.start, k.end, one.start, one.end))) >= 0;){
+    const k = kept.splice(hit, 1)[0];
+    ops.push({ coll: "stays", id: one.id, del: true });
+    one = { ...one, ...k, start: k.start < one.start ? k.start : one.start, end: !k.end || !one.end ? "" : k.end > one.end ? k.end : one.end, status: [k.status, one.status].includes("confirmed") ? "confirmed" : k.status, notes: [k.notes, one.notes].filter((x, i, a) => x && a.indexOf(x) === i).join(" ") };
+  }
+  kept.push(one); ops.push({ coll: "stays", doc: one });
+  return ops;
+}
+// Two records for one person become one: stays and event roles move over, details fill the gaps
+function mergePerson(p, into){
+  if (!p || !into || p.id === into.id) return;
+  const sts = PX().rawOf(p), roles = rolesOf(p), theirs = rolesOf(into);
+  confirmBox({ title: `Combine ${p.name} and ${into.name}?`, action: "Combine", danger: false,
+    lines: [`${esc(into.name)} is already in People. If that's the same person, this keeps one record, <b>${esc(into.name)}</b>.`, sts.length ? `Moves over: ${esc(sts.map(rangeShort).join("; "))}.` : "", `If they're two people, cancel and give one a last name.`],
+    fn: async () => {
+      const text = [into.description, p.description].filter(Boolean), one = { ...into, description: text.length === 2 && !text[0].includes(text[1]) ? text.join(" ") : text[0] || "" };
+      ["contact", "arrival", "when"].forEach(k => { one[k] = into[k] || p[k] || ""; });
+      if ([...sts, ...PX().staysOf(into)].some(x => !x.end || x.end > TODAY)){ one.when = ""; if (one.status === "coming") one.status = "confirmed"; }
+      const ops = [{ coll: "people", doc: one }, { coll: "people", id: p.id, del: true }];
+      // where both were down for the same space at the same time, that's one stay
+      const kept = PX().rawOf(into).map(x => ({ ...x }));
+      sts.forEach(st => ops.push(...foldStay({ ...st, personId: into.id, name: into.name, category: typeOf(into) }, kept)));
+      roles.forEach(r => ops.push(theirs.some(t => t.eventId === r.eventId) ? { coll: "attend", id: r.id, del: true } : { coll: "attend", doc: { ...r, personId: into.id, name: into.name } }));
+      if (S.openPerson) S.openPerson = into.id;
+      return applyOps(ops, { msg: `Combined into ${into.name}`, undo: true });
+    } });
+}
+function askDeletePerson(id){
+  const p = personById(id); if (!p) return closeModal();
+  if (!p.virtual && !peopleWritable()){ toast(SCRIPT_MSG, 7000); return; }
+  const sts = PX().rawOf(p), roles = rolesOf(p), evs = [...new Set(roles.map(r => (eventById(r.eventId) || {}).name).filter(Boolean))];
+  confirmBox({ title: `Delete ${p.name}?`, action: "Delete", lines: [sts.length ? `Deletes ${sts.length === 1 ? "their stay" : `their ${sts.length} stays`}${sts.length > 1 && sts.some(x => x.end && x.end <= TODAY) ? ", past ones included" : ""}: ${esc(sts.map(rangeShort).join("; "))}.` : "They have no stays.", evs.length ? `Takes them off ${esc(joinNames(evs))}.` : "", sts.length ? "If they've just left, set their leaving date instead. That keeps the history." : ""],
+    fn: async () => {
+      const ops = [...sts.map(x => ({ coll: "stays", id: x.id, del: true })), ...roles.map(r => ({ coll: "attend", id: r.id, del: true }))];
+      if (!p.virtual) ops.push({ coll: "people", id: p.id, del: true });
+      const ok = await applyOps(ops, { msg: `${p.name} deleted`, undo: true });
+      if (ok) closeDrawer(); return ok;
+    } });
+}
 
-// A resident travelling: their stay ends the day they leave and picks up again when they're back, so the home shows free in between
+// A resident travelling: their nights at home stop the day they leave and pick up when they're back
+const homeStaysOf = p => PX().staysOf(p).filter(x => isRes(spaceOf(x)) && !isGone(spaceOf(x)));
+function awayOps(p, from, back){
+  const sts = homeStaysOf(p), hit = sts.filter(x => back ? overlap(x.start, x.end, from, back) : covers(x, from)), ops = [];
+  if (!hit.length && !back) return null;
+  hit.forEach(x => {
+    const before = x.start < from, after = back && (!x.end || x.end > back);
+    if (before) ops.push({ coll: "stays", doc: { ...x, end: from } });
+    if (after) ops.push({ coll: "stays", doc: { ...x, id: before ? newId("stays") : x.id, start: back } });
+    if (!before && !after) ops.push({ coll: "stays", id: x.id, del: true });
+  });
+  if (back && !sts.some(x => covers(x, back))){
+    const next = sts.find(x => x.start > back), like = next || hit[hit.length - 1] || sts[sts.length - 1];
+    if (!like) return null;
+    ops.push({ coll: "stays", doc: next ? { ...next, start: back } : { ...like, id: newId("stays"), start: back, end: "" } });
+  }
+  return ops;
+}
 function awayForm(pid){
   const p = personById(pid); if (!p) return;
-  const home = PX().staysOf(p).filter(x => !x.end || x.end > TODAY).map(x => space(x.spaceId)).find(isRes);
+  const mine = homeStaysOf(p), up = mine.find(x => !x.end || x.end > TODAY), home = spaceOf(up || mine[mine.length - 1]);
+  if (!home){ toast(`${p.name} has no home set. Book them into a residence first.`, 5000); return; }
   // others living in the same home can go away on the same dates with one tick
-  const housemates = home ? PX().list.filter(o => o !== p && PX().staysOf(o).some(x => x.spaceId === home.id && (!x.end || x.end > TODAY))) : [];
-  const stayAt = (person, d) => { const sts = PX().staysOf(person); return sts.find(x => covers(x, d)) || sts.filter(x => x.start < d && x.end === "").pop(); };
+  const housemates = PX().list.filter(o => o.id !== p.id && typeOf(o) === "resident" && homeStaysOf(o).some(x => spaceOf(x).id === home.id && (!x.end || x.end > TODAY)));
   openModal(`${p.name} away`, `
     <div class="f2">
       <label class="f"><span>Leaving</span><input id="aw-from" type="date" value="${addDays(TODAY, 1)}"></label>
@@ -1897,38 +2182,72 @@ function awayForm(pid){
     const from = fv("aw-from"), back = fv("aw-back");
     if (!validDate(from)){ toast("Pick the day they leave."); return false; }
     if (back && (!validDate(back) || back <= from)){ toast("Back has to be after leaving."); return false; }
-    const who = [p, ...housemates.filter((o, k) => $("#aw-m" + k).checked)];
+    const who = [p, ...housemates.filter((o, k) => ticked("aw-m" + k))], ops = [];
     for (const person of who){
-      const s = stayAt(person, from);
-      if (!s){ toast(`${person.name} doesn't have a stay on that date.`); return false; }
-      const tail = !s.end || (back && back < s.end);
-      if (!(await save("stays", { ...s, end: from }))) return false;
-      if (back && tail && s.start < back) await save("stays", { ...s, id: newId("stays"), start: back, end: s.end || "" });
+      const o = awayOps(person, from, back);
+      if (!o){ toast(`${person.name} is already away on ${fmt(from)}.`, 4000); return false; }
+      ops.push(...o);
     }
     const names = joinNames(who.map(o => o.name));
-    toast(back ? `${names} away ${fmt(from)} – ${fmt(back)}` : `${names} away from ${fmt(from)}`);
+    return applyOps(ops, { msg: back ? `${names} away ${fmt(from)} – ${fmt(back)}` : `${names} away from ${fmt(from)}`, undo: true });
   }, () => {
-    const all = housemates.every((o, k) => $("#aw-m" + k).checked);
-    $("#aw-hint").textContent = home ? (all ? `${home.name} shows as free while everyone is away, and Find room offers it.` : `${home.name} stays occupied by ${joinNames(housemates.filter((o, k) => !$("#aw-m" + k).checked).map(o => o.name))}.`) : "";
+    const from = fv("aw-from"), back = fv("aw-back"), el = $("#aw-hint");
+    if (!validDate(from) || (back && back <= from)){ el.textContent = ""; return; }
+    const who = new Set([p.id, ...housemates.filter((o, k) => ticked("aw-m" + k)).map(o => o.id)]);
+    const left = [...new Set(staysFor(home.id).filter(x => overlap(x.start, x.end, from, back) && !who.has(personKey(x))).map(personName))];
+    const next = !back && homeStaysOf(p).find(x => x.start > from), other = PX().staysOf(p).filter(x => !isHomeStay(x) && overlap(x.start, x.end, from, back));
+    el.textContent = [left.length ? `${joinNames(left)} ${left.length === 1 ? "is" : "are"} in ${home.name} for some or all of that time.` : `${home.name} shows as free while they're away, and Find room offers it.`, next ? `${p.name} is still down to be back ${fmtY(next.start)}.` : "", other.length ? `${p.name} is also booked in ${other.map(rangeShort).join("; ")}.` : ""].filter(Boolean).join(" ");
   });
   S.modalCtx = { id: pid };
+}
+// Deleting a space: whoever is there or due there needs a new place; what already happened is kept
+function askDeleteSpace(id){
+  const sp = space(id); if (!sp) return closeModal();
+  const sts = D().stays.filter(x => x.spaceId === id), ahead = sts.filter(x => x.status !== "cancelled" && (!x.end || x.end > TODAY)), past = sts.length - ahead.length;
+  const open = openWork(id), hold = holdSpace();
+  confirmBox({ title: `Delete ${sp.name}?`, action: "Delete", lines: [
+    ahead.length ? `${esc(joinNames([...new Set(ahead.map(personName))]))} ${ahead.length === 1 ? "moves" : "move"} to <b>${esc(hold ? hold.name : "Needs a space")}</b>, so you can place them again.` : "Nobody is booked there.",
+    past || ahead.some(x => x.start < TODAY) ? "Past stays still show who slept there." : "", open.length ? `Deletes ${plural(open.length, "open repair", "open repairs")}: ${esc(open.map(w => w.task).join(", "))}.` : ""],
+    fn: async () => {
+      const ops = [], to = hold && !hold.virtual ? hold.id : "unassigned";
+      if (!hold || hold.virtual) if (ahead.length) ops.push({ coll: "spaces", doc: { id: "unassigned", name: "Needs a space", order: -1, condition: "ready", idealOcc: 0, maxOcc: 0, holding: true } });
+      const waiting = new Map(); // people already waiting for a space keep one entry
+      ahead.forEach(x => {
+        const k = personKey(x); if (!waiting.has(k)) waiting.set(k, staysFor(to).filter(o => personKey(o) === k).map(o => ({ ...o, spaceId: to })));
+        if (x.start < TODAY) ops.push({ coll: "stays", doc: { ...x, end: TODAY } });
+        ops.push(...foldStay(x.start < TODAY ? { ...x, id: newId("stays"), start: TODAY, spaceId: to } : { ...x, spaceId: to }, waiting.get(k)));
+      });
+      open.forEach(w => ops.push({ coll: "work", id: w.id, del: true }));
+      const history = past || ahead.some(x => x.start < TODAY) || D().work.some(w => w.spaceId === id && w.status === "done");
+      ops.push(history ? { coll: "spaces", doc: { ...sp, condition: "removed", private: true } } : { coll: "spaces", id, del: true });
+      const ok = await applyOps(ops, { msg: `${sp.name} deleted`, undo: true });
+      if (ok) closeDrawer(); return ok;
+    } });
+}
+function askDeleteEvent(id){
+  const ev = eventById(id); if (!ev) return closeModal();
+  const rows = (D().attend || []).filter(r => r.eventId === id);
+  confirmBox({ title: `Delete ${ev.name}?`, action: "Delete", lines: [rows.length ? `Its list of ${plural(rows.length, "person", "people")} goes with it.` : "Nobody is on its list.", "Everyone stays in People, and their stays stay on the calendar."],
+    fn: async () => { const ok = await applyOps([{ coll: "events", id, del: true }, ...rows.map(r => ({ coll: "attend", id: r.id, del: true }))], { msg: `${ev.name} deleted`, undo: true }); if (ok) closeDrawer(); return ok; } });
 }
 
 const PGROUPS = [["here","Here now"],["res","Residents"],["arriving","Arriving"],["unknown","Coming, dates unknown"],["deciding","Being decided"],["past","Past"]];
 function personInfo(p){
-  const sts = PX().staysOf(p), cur = sts.find(x => covers(x, TODAY)), next = sts.find(x => x.start > TODAY);
-  const past = sts.filter(x => x.end && x.end <= TODAY), last = past[past.length - 1], ty = typeOf(p), curSp = cur && space(cur.spaceId);
+  const sts = PX().staysOf(p), ty = typeOf(p), here = sts.filter(x => covers(x, TODAY)), homeNow = ty === "resident" && here.find(isHomeStay);
+  // a resident counts at home; anyone else at the place they moved into last
+  const cur = homeNow || here[here.length - 1], next = sts.find(x => x.start > TODAY), out = homeNow && here.find(x => x !== homeNow);
+  const past = sts.filter(x => x.end && x.end <= TODAY).sort((a, b) => a.end < b.end ? -1 : 1), last = past[past.length - 1];
   let g;
-  if (ty === "resident" || (curSp && isRes(curSp))) g = "res";
+  if (ty === "resident") g = "res";
   else if (cur) g = "here";
   else if (next) g = "arriving";
   else if (p.status === "deciding") g = "deciding";
   else if (!sts.length || p.status === "coming") g = "unknown";
   else g = "past";
-  return { p, sts, cur, next, last, ty, g };
+  return { p, sts, cur, next, last, ty, g, out };
 }
 function personRow(i){
-  const { p, cur, next, last, ty, g } = i, range = x => `${fmt(x.start)}${x.end ? " – " + fmt(x.end) : " on"}`;
+  const { p, cur, next, last, ty, g } = i, range = x => `${fmtY(x.start)}${x.end ? " – " + fmtY(x.end) : " on"}`;
   let line = "", when = "", soon = false;
   if (g === "here"){
     line = `${spName(cur)}${cur.end ? ` until ${fmt(cur.end)}` : ""}`;
@@ -1939,13 +2258,8 @@ function personRow(i){
     const d = diff(TODAY, next.start); when = d === 1 ? "Tomorrow" : d < 14 ? `in ${d} days` : fmt(next.start); soon = d <= 7;
   } else if (g === "unknown") line = p.when ? `Expected ${p.when}` : "No dates yet";
   else if (g === "deciding") line = p.when ? `Maybe ${p.when}` : next ? `${spName(next)} · ${range(next)}` : cur ? spName(cur) : "No dates yet";
-  else if (g === "res"){
-    const back = i.sts.find(x => x.start > (cur && cur.end ? cur.end : TODAY));
-    if (cur) line = spName(cur) + (cur.end ? ` · away ${fmt(cur.end)}${back ? ` – ${fmt(back.start)}` : ""}` : "");
-    else { line = back ? `Away, back ${fmt(back.start)}` : last ? `Away since ${fmt(last.end)}` : "Away"; when = "Away"; }
-  }
   else line = last ? `Left ${fmt(last.end)}` : "";
-  const sub = [g === "res" ? "" : label(TYPES, ty), line].filter(Boolean).join(" · ");
+  const sub = [label(TYPES, ty), line].filter(Boolean).join(" · ");
   return `<button class="li prow" data-act="open-person" data-id="${esc(p.id)}"><span class="swatch ty-${ty}"></span>
     <span class="grow"><span class="t">${esc(p.name)}</span><br><span class="s">${esc(sub)}</span>${p.description ? `<br><span class="s faint">${esc(trunc(p.description, 90))}</span>` : ""}</span>
     ${p.status === "deciding" && (g === "here" || g === "arriving") ? `<span class="tag-dec">Being decided</span>` : ""}${when ? `<span class="when${soon ? " soon" : ""}">${esc(when)}</span>` : ""}</button>`;
@@ -1958,8 +2272,11 @@ function homeRows(items, homeStay){
     const away = h.list.filter(i => !i.cur);
     const name = i => `<button class="linkish hname${i.cur ? "" : " away"}" data-act="open-person" data-id="${esc(i.p.id)}">${esc(i.p.name)}</button>`;
     const names = h.list.length === 1 ? name(h.list[0]) : h.list.slice(0, -1).map(name).join(", ") + " and " + name(h.list[h.list.length - 1]);
-    const awayLine = away.map(i => { const back = i.sts.find(x => x.start > TODAY); return `${esc(i.p.name)} away${back ? `, back ${fmt(back.start)}` : ""}`; }).join(" · ");
-    return `<div class="li hrow"><span class="swatch ty-resident"></span><span class="grow"><span class="t">${names}</span><br><span class="s">${h.sp ? `<button class="linkish hsp" data-act="open-space" data-id="${esc(h.sp.id)}">${esc(h.sp.name)}</button>` : ""}${awayLine ? ` · ${awayLine}` : ""}</span></span></div>`;
+    // people with the same news are named together
+    const news = new Map();
+    h.list.forEach(i => { const back = i.sts.find(x => x.start > TODAY), t = !i.cur && !i.sts.some(isHomeStay) ? "no home set" : !i.cur ? `away${back ? `, back ${fmt(back.start)}` : ""}` : i.out ? `in ${spName(i.out)}${i.out.end ? ` until ${fmt(i.out.end)}` : ""}` : ""; if (t) news.set(t, [...(news.get(t) || []), i.p.name]); });
+    const awayLine = [...news].map(([t, who]) => esc(who.length === h.list.length ? t : `${joinNames(who)} ${t}`)).join(" · ");
+    return `<div class="li hrow"><span class="swatch ty-resident"></span><span class="grow"><span class="t">${names}</span><br><span class="s">${h.sp && isGone(h.sp) ? `${esc(h.sp.name)} before` : h.sp ? `<button class="linkish hsp" data-act="open-space" data-id="${esc(h.sp.id)}">${esc(h.sp.name)}</button>` : ""}${awayLine ? ` · ${awayLine}` : ""}</span></span></div>`;
   }).join("");
 }
 function renderPeople(){
@@ -1969,7 +2286,7 @@ function renderPeople(){
   $("#peopleTypes").innerHTML = all.length ? `<button data-ptype="all" aria-pressed="${S.ptype === "all"}">All</button>` + TYPES.filter(([k]) => counts[k]).map(([k]) => `<button data-ptype="${k}" aria-pressed="${S.ptype === k}">${esc(TYPE_SHORT[k])}</button>`).join("") : "";
   const n = g => all.filter(i => i.g === g).length;
   const soon = all.filter(i => i.g === "arriving" && diff(TODAY, i.next.start) <= 30).length;
-  const onLand = activeStays().filter(x => covers(x, TODAY)).reduce((a, x) => a + heads(x), 0);
+  const onLand = onLandOn(TODAY);
   $("#peopleSummary").innerHTML = all.length ? `<span><b>${onLand}</b>on the land</span><span><b>${soon}</b>arriving in 30 days</span>${n("unknown") ? `<span><b>${n("unknown")}</b>dates unknown</span>` : ""}${all.some(i => i.p.status === "deciding") ? `<span><b>${all.filter(i => i.p.status === "deciding").length}</b>being decided</span>` : ""}` : "";
   const note = $("#peopleNote");
   note.innerHTML = S.hosted && !S.visit && S.loaded.size && !S.peopleOk && !S.stale ? `<div class="banner"><span class="grow"><b>One more step.</b> Everyone on the calendar is listed here already. To save details like contact and arrival, update the script in your Google Sheet.</span></div>` : "";
@@ -1983,7 +2300,8 @@ function renderPeople(){
   const byName = (a, b) => String(a.p.name).localeCompare(String(b.p.name));
   // residents follow the order of their homes (same as the calendar), then the order they were entered
   const homeOrder = new Map(sortedSpaces().map((s, k) => [s.id, k])), stayOrder = new Map(D().stays.map((x, k) => [x.id, k]));
-  const homeStay = i => i.cur || i.next || i.last || i.sts[0];
+  // where a resident lives: home now, or a new place with no end date, or the home they're coming back to or last had
+  const homeStay = i => { const hs = i.sts.filter(isHomeStay); return i.cur && isHomeStay(i.cur) ? i.cur : i.cur && !i.cur.end ? i.cur : hs.find(x => x.start > TODAY) || hs[hs.length - 1] || i.cur || i.next || i.last; };
   const byHome = (a, b) => { const x = homeStay(a), y = homeStay(b); return ((x ? homeOrder.get(x.spaceId) : 999) ?? 999) - ((y ? homeOrder.get(y.spaceId) : 999) ?? 999) || ((x ? stayOrder.get(x.id) : 0) ?? 0) - ((y ? stayOrder.get(y.id) : 0) ?? 0); };
   const sorts = { res: byHome, arriving: (a, b) => byStart(a.next, b.next) || byName(a, b), past: (a, b) => (a.last && b.last && a.last.end < b.last.end ? 1 : -1) };
   const html = PGROUPS.map(([g, title]) => {
@@ -2003,12 +2321,13 @@ function workForm(id, preset = {}){
   const wi = id ? D().work.find(x => x.id === id) : { priority: "needed", status: "todo", ...preset };
   if (!wi) return;
   const sps = sortedSpaces(realSpaces());
-  if (!wi.spaceId) wi.spaceId = sps[0] && sps[0].id;
+  if (!sps.length){ toast("Add a space first."); return; }
+  const at0 = sps.some(s => s.id === wi.spaceId) ? wi.spaceId : sps[0].id;
   const hasBlock = validDate(wi.blockStart);
   openModal(id ? "Edit task" : "New task", `
     <label class="f"><span>Task</span><input id="w-task" value="${esc(wi.task)}" placeholder="e.g. Install window screens" maxlength="140"></label>
     <div class="f2">
-      <label class="f"><span>Space</span><select id="w-space">${sps.map(sp => `<option value="${esc(sp.id)}"${sp.id === wi.spaceId ? " selected" : ""}>${esc(sp.name)}</option>`).join("")}</select></label>
+      <label class="f"><span>Space</span><select id="w-space">${sps.map(sp => `<option value="${esc(sp.id)}"${sp.id === at0 ? " selected" : ""}>${esc(sp.name)}</option>`).join("")}</select></label>
       <label class="f"><span>Estimated hours</span><input id="w-hours" type="number" min="0" step="0.5" inputmode="decimal" value="${wi.hours ?? ""}"></label>
     </div>
     <div class="f3">
@@ -2029,20 +2348,30 @@ function workForm(id, preset = {}){
     const blk = document.getElementById("w-block").checked, bs = fv("w-bstart"), be = fv("w-bend");
     if (blk && !validDate(bs)){ toast("Pick when the space closes for this work."); return false; }
     if (blk && validDate(be) && be <= bs){ toast("It has to open again after it closes."); return false; }
-    const body = { ...(id ? wi : {}), id: id || newId("work"), task, spaceId: fv("w-space"), hours: Math.max(0, num(fv("w-hours"))),
+    const live = id ? D().work.find(x => x.id === id) : {};
+    if (id && !live){ toast("This task was deleted in the meantime."); return; }
+    const body = { ...live, id: id || newId("work"), task, spaceId: fv("w-space"), hours: Math.max(0, num(fv("w-hours"))),
       priority: fv("w-prio"), status: fv("w-status"), who: fv("w-who"), notes: fv("w-notes"),
       blockStart: blk ? bs : "", blockEnd: blk ? (validDate(be) ? be : addDays(bs, Math.max(1, Math.ceil(num(fv("w-hours")) / 8)))) : "" };
     if (!(await save("work", body))) return false;
-    toast(id ? "Saved" : "Task added");
+    if (!readyNudge(body, live.status)) toast(id ? "Saved" : "Task added");
   }, () => {
-    const blk = document.getElementById("w-block").checked;
+    const blk = document.getElementById("w-block").checked, wsp = space(fv("w-space"));
     $("#w-blockwrap").hidden = !blk;
     const box = $("#w-warn"), bs = fv("w-bstart"), be = fv("w-bend") || (validDate(bs) ? addDays(bs, 1) : "");
-    if (!blk || !validDate(bs) || be <= bs){ box.innerHTML = blk ? `<small class="hint">The calendar shows the space closed for these dates. Without an end date it uses the hour estimate at 8 hours a day.</small>` : ""; return; }
-    const who = staysFor(fv("w-space")).filter(x => x.start < be && (!x.end || x.end > bs));
-    box.innerHTML = who.length ? `<div class="warnbox">${who.map(x => esc(personName(x))).join(", ")} ${who.length === 1 ? "is" : "are"} booked there during those dates. Move ${who.length === 1 ? "them" : "them"} first: open the stay and pick another space, or use Find room on the calendar.</div>` : `<small class="hint">Nobody is booked there during those dates.</small>`;
+    if (!blk || !validDate(bs) || be <= bs){ box.innerHTML = blk ? `<small class="hint">The calendar shows the space closed for these dates. Without an end date it uses the hour estimate at 8 hours a day.</small>` : fv("w-prio") === "blocker" && fv("w-status") !== "done" && wsp && USABLE.has(wsp.condition) ? `<small class="hint">${esc(wsp.name)} still shows as free. Tick the box above to close it for this work.</small>` : ""; return; }
+    const who = fv("w-status") === "done" || be <= TODAY ? [] : inHome(wsp, bs > TODAY ? bs : TODAY, be);
+    box.innerHTML = who.length ? `<div class="warnbox">${esc(joinNames(who))} ${who.length === 1 ? "is" : "are"} booked there during those dates. Move them first: open the stay and pick another space, or use Find room on the calendar.</div>` : `<small class="hint">Nobody is booked there during those dates.</small>`;
   });
   S.modalCtx = { id };
+}
+
+// The last repair that kept a space from being used is done: offer to open it up
+function readyNudge(w, was){
+  const sp = space(w.spaceId);
+  if (w.status !== "done" || was === "done" || w.priority !== "blocker" || !sp || isGone(sp) || USABLE.has(sp.condition) || openWork(sp.id).some(x => x.priority === "blocker")) return false;
+  toast(`Done. Nothing else blocks ${sp.name}.`, 10000, { label: "Mark it ready", done: `${sp.name} is ready`, fn: () => applyOps([{ coll: "spaces", doc: { ...space(sp.id), condition: "ready", readyBy: "" } }]) });
+  return true;
 }
 
 function eventForm(id){
@@ -2055,13 +2384,39 @@ function eventForm(id){
       <label class="f"><span>Last day</span><input id="ev-last" type="date" value="${esc(ev.last)}"></label>
     </div>
     <small class="hint" style="margin-top:-8px">Shown across the top of the calendar so you can plan stays around it.</small>
+    <div class="checks" id="ev-shiftwrap" hidden><label><input type="checkbox" id="ev-shift" checked><span id="ev-shiftwho"></span></label></div>
+    <div id="ev-warn"></div>
   `, footer(id ? "Save" : "Add event", id ? "delete-event" : ""), async () => {
     const name = fv("ev-name"), start = fv("ev-start"), last = fv("ev-last");
     if (!name){ toast("Name the event."); return false; }
     if (!validDate(start) || !validDate(last) || last < start){ toast("Check the dates."); return false; }
-    if (!(await save("events", { ...ev, id: id || newId("events"), name, start, last }))) return false;
-    toast(id ? "Saved" : "Event added");
+    const live = id ? eventById(id) : {};
+    if (id && !live){ toast("This event was deleted in the meantime."); return; }
+    const doc = { ...live, id: id || newId("events"), name, start, last }, ops = [{ coll: "events", doc }], plan = shift();
+    if (plan.length && ticked("ev-shift")) plan.forEach(x => ops.push({ coll: "stays", doc: { ...x, start, end: addDays(last, 1) } }));
+    // a new event starts with the people already booked as Workshop for those days
+    if (!id) joining(start, last).forEach(p => ops.push({ coll: "attend", doc: { id: newId("attend"), eventId: doc.id, personId: p.id, name: p.name, role: "participant" } }));
+    const n = ops.filter(o => o.coll === "attend").length;
+    if (!(await applyOps(ops, { msg: id ? "Saved" : n ? `Event added, with ${plural(n, "person", "people")} already booked as Workshop` : "Event added", undo: true }))) return false;
+  }, () => {
+    const plan = shift(), start = fv("ev-start"), last = fv("ev-last");
+    $("#ev-shiftwrap").hidden = !plan.length;
+    if (plan.length) $("#ev-shiftwho").textContent = `Move the ${plan.length === 1 ? "stay" : `${plan.length} stays`} booked for exactly the old dates too: ${joinNames(plan.map(personName))}`;
+    const new_ = !id && validDate(start) && validDate(last) && last >= start ? joining(start, last) : [];
+    $("#ev-warn").innerHTML = new_.length ? `<small class="hint">Starts its list with ${esc(joinNames(new_.map(p => p.name)))}, booked as Workshop for those days.</small>` : "";
   });
+  // stays booked for precisely the event, by people on its list
+  function shift(){
+    const start = fv("ev-start"), last = fv("ev-last");
+    if (!id || !validDate(start) || !validDate(last) || last < start || (start === ev.start && last === ev.last)) return [];
+    const on = new Set(rosterOf(ev).map(rosterPerson).filter(Boolean).map(p => p.id));
+    return activeStays().filter(x => x.start === ev.start && x.end === evEnd(ev) && on.has(personKey(x)));
+  }
+  function joining(start, last){
+    if (!attendReady() || !peopleWritable()) return [];
+    const taken = new Set((D().attend || []).filter(r => { const e = eventById(r.eventId); return e && overlap(e.start, evEnd(e), start, addDays(last, 1)); }).map(r => r.personId));
+    return PX().list.filter(p => !p.virtual && typeOf(p) === "workshop" && !taken.has(p.id) && PX().staysOf(p).some(x => overlap(x.start, x.end, start, addDays(last, 1))));
+  }
   S.modalCtx = { id };
 }
 
@@ -2070,7 +2425,7 @@ function publicForm(){
   openModal("Visitor page text", `
     <label class="f"><span>Heading</span><input id="pb-title" value="${esc(set.publicTitle || "Places to stay at Rainbow Bridge")}" maxlength="90"></label>
     <label class="f"><span>Intro</span><textarea id="pb-intro" maxlength="1200" placeholder="A few lines on staying at RB: how rustic it is, shared kitchen and bathrooms, what to bring.">${esc(set.publicIntro)}</textarea></label>
-    <label class="f"><span>How to arrange a stay</span><input id="pb-contact" value="${esc(set.contact)}" placeholder="e.g. Message Madeleine with your dates" maxlength="200"></label>
+    <label class="f"><span>How to arrange a stay</span><input id="pb-contact" value="${esc(set.contact)}" placeholder="e.g. Message us with your dates" maxlength="200"></label>
   `, footer("Save"), async () => {
     if (!(await save("settings", { ...set, id: "main", publicTitle: fv("pb-title"), publicIntro: fv("pb-intro"), contact: fv("pb-contact") }))) return false;
     toast("Saved");
@@ -2079,22 +2434,37 @@ function publicForm(){
 
 /* ---------- data layer (swap this block to move hosts) ---------- */
 function newId(coll){ return (S.demo || !S.db) ? "x" + Math.random().toString(36).slice(2, 12) : S.db.collection(coll).doc().id; }
-async function save(coll, obj){
-  const { id, ...body } = obj; body.updatedAt = new Date().toISOString();
-  pxReset();
+// Changes that belong together are saved together, and can be undone together.
+// ops: { coll, doc } to write, { coll, id, del: true } to delete
+async function applyOps(ops, { msg, undo, warns } = {}){
+  const m = new Map(), stamp = new Date().toISOString();
+  ops.forEach(o => { const id = o.del ? o.id : o.doc.id; m.delete(o.coll + "/" + id); m.set(o.coll + "/" + id, { coll: o.coll, id, doc: o.del ? null : o.doc }); });
+  const had = (coll, id) => { const c = coll === "settings" ? null : (D()[coll] || []).find(x => x.id === id); return c && !c.virtual ? { ...c } : null; };
+  const list = [...m.values()].map(o => ({ ...o, was: had(o.coll, o.id) })).filter(o => o.doc || o.was);
+  list.forEach(o => { if (o.doc){ o.doc = { ...o.doc, updatedAt: stamp }; delete o.doc.virtual; } });
+  if (!list.length) return true;
   if (S.demo){
-    if (coll === "settings") S.demoData.settings = body;
-    else { const arr = S.demoData[coll], i = arr.findIndex(x => x.id === id), rec = { id, ...body }; if (i >= 0) arr[i] = rec; else arr.push(rec); }
-    renderAll(); return true;
+    for (const o of list){
+      if (o.coll === "settings"){ S.demoData.settings = o.doc; continue; }
+      const arr = S.demoData[o.coll] || (S.demoData[o.coll] = []), i = arr.findIndex(x => x.id === o.id);
+      if (!o.doc) arr.splice(i, 1); else if (i >= 0) arr[i] = o.doc; else arr.push(o.doc);
+    }
+    renderAll();
+  } else {
+    if (!S.db){ toast("The shared list isn't reachable right now."); return false; }
+    try {
+      if (S.db.batch) S.db.batch(list.map(({ coll, id, doc }) => ({ coll, id, doc })));
+      else for (const o of list){ const r = S.db.collection(o.coll).doc(o.id); if (o.doc){ const { id, ...body } = o.doc; await r.set(body); } else await r.delete(); }
+    } catch (e){ return writeError(e); }
   }
-  if (!S.db){ toast("The shared list isn't reachable right now."); return false; }
-  try { await S.db.collection(coll).doc(id).set(body); return true; } catch (e){ return writeError(e); }
-}
-async function remove(coll, id){
   pxReset();
-  if (S.demo){ S.demoData[coll] = S.demoData[coll].filter(x => x.id !== id); renderAll(); return true; }
-  try { await S.db.collection(coll).doc(id).delete(); return true; } catch (e){ return writeError(e); }
+  if (msg){
+    const w = warns ? warns() : [];
+    toast([msg, ...w].join(". ") + (w.length ? "." : ""), undo ? 8000 : 2600, undo ? { label: "Undo", fn: () => applyOps(list.map(o => o.was ? { coll: o.coll, doc: o.was } : { coll: o.coll, id: o.id, del: true })) } : null);
+  }
+  return true;
 }
+const save = (coll, doc) => applyOps([{ coll, doc }]);
 function writeError(e){
   const c = e && e.code;
   if (c === "invalid_argument" && S.canWriteUnknown){ S.canWrite = false; renderAll(); toast("You can view this list but not change it."); }
@@ -2138,9 +2508,9 @@ async function removePhoto(sp){
 }
 
 /* ---------- toast & confirm ---------- */
-let toastT, toastAction = null;
+let toastT, toastAction = null, toastDone = "";
 function toast(msg, ms = 2600, action){
-  toastAction = action || null;
+  toastAction = action || null; toastDone = (action && action.done) || "";
   const r = $("#toastRoot"); r.innerHTML = `<div class="toast" role="status"><span>${esc(msg)}</span>${action ? `<button data-act="toast-action">${esc(action.label)}</button>` : ""}</div>`;
   clearTimeout(toastT); toastT = setTimeout(() => { r.innerHTML = ""; }, ms);
 }
@@ -2181,7 +2551,7 @@ document.addEventListener("click", async e => {
     case "g-prev": case "g-next": { const n = (space(S.openSpace).photos || []).length; S.gIdx = (S.gIdx + (act === "g-next" ? 1 : -1) + n) % n; renderDrawer(); break; }
     case "g-go": S.gIdx = Number(a.dataset.i); renderDrawer(); break;
     case "new-space": spaceForm(null); break;
-    case "edit-space": spaceForm(id); break;
+    case "edit-space": if (writable()) spaceForm(id); break;
     case "new-stay": stayForm(null, { spaceId: a.dataset.space || S.openSpace || undefined }); break;
     case "edit-stay": {
       if (!writable()) break;
@@ -2202,42 +2572,31 @@ document.addEventListener("click", async e => {
       break; }
     case "open-person": openPerson(id, a.dataset.stay); break;
     case "new-person": if (writable()) personForm(null); break;
-    case "edit-person": personForm(id); break;
-    case "away-person": awayForm(id); break;
+    case "edit-person": if (writable()) personForm(id); break;
+    case "away-person": if (writable()) awayForm(id); break;
     case "book-person": {
       const p = personById(id); if (!p) break;
-      const hold = D().spaces.find(isHold), last = PX().staysOf(p).filter(x => x.status !== "cancelled").pop();
-      stayForm(null, { personId: p.virtual ? "" : p.id, name: p.name, category: typeOf(p), spaceId: last ? last.spaceId : hold ? hold.id : undefined, start: last && last.end && last.end > TODAY ? last.end : TODAY, end: addDays(last && last.end && last.end > TODAY ? last.end : TODAY, 7) });
+      // start after their last stay, in the same space if it still exists; a resident's own home is not a suggestion
+      const sts = PX().staysOf(p).filter(x => !isHomeStay(x)), last = sts[sts.length - 1], sp = last && spaceOf(last), hold = holdSpace();
+      const start = last && last.end && last.end > TODAY ? last.end : TODAY;
+      stayForm(null, { personId: p.virtual ? "" : p.id, name: p.name, category: typeOf(p), spaceId: sp && !isGone(sp) ? sp.id : hold ? hold.id : undefined, start, end: addDays(start, 7), status: p.status === "deciding" ? "hold" : "confirmed" });
       break; }
-    case "delete-person": {
-      const p = personById(S.modalCtx.id); if (!p) break;
-      const sts = PX().staysOf(p);
-      if (!p.virtual && !peopleWritable()){ toast(SCRIPT_MSG, 7000); break; }
-      if (!armed(a, sts.length ? `Tap again: deletes ${sts.length === 1 ? "their stay" : `their ${sts.length} stays`} too` : "")) break;
-      for (const st of sts){ if (!(await remove("stays", st.id))) return; }
-      if (!p.virtual && !(await remove("people", p.id))) break;
-      closeModal(); closeDrawer(); toast(`${p.name} deleted`);
-      break; }
+    case "delete-person": askDeletePerson(S.modalCtx.id); break;
     case "new-work": workForm(null, { spaceId: a.dataset.space || S.openSpace || undefined }); break;
-    case "edit-work": workForm(id); break;
+    case "edit-work": if (writable()) workForm(id); break;
     case "cycle-work": {
       const wi = D().work.find(x => x.id === id); if (!wi) break;
       const order = ["todo","doing","done"], nx = order[(order.indexOf(wi.status || "todo") + 1) % 3];
-      if (await save("work", { ...wi, status: nx })) toast(`Marked ${label(WSTAT, nx).toLowerCase()}`);
+      const nw = { ...wi, status: nx }; if (await save("work", nw) && !readyNudge(nw, wi.status)) toast(`Marked ${label(WSTAT, nx).toLowerCase()}`);
       break; }
     case "edit-public": publicForm(); break;
     case "close-modal": closeModal(); break;
+    case "merge-person": mergePerson(personById(id), personById(a.dataset.into)); break;
     case "modal-save": doSubmit(); break;
-    case "delete-space": {
-      if (!armed(a)) break; const sid = S.modalCtx.id, sp = space(sid);
-      const linked = D().stays.filter(x => x.spaceId === sid).length + D().work.filter(x => x.spaceId === sid).length;
-      if (linked){ toast(`Move or delete its ${linked} stays and tasks first.`); break; }
-      if (await remove("spaces", sid)){
-        if (!S.demo && S.assets) for (const p of (sp.photos || [])){ try { await S.assets.delete(p); } catch {} }
-        closeModal(); closeDrawer(); toast("Space deleted"); }
-      break; }
-    case "delete-stay": if (armed(a) && await remove("stays", S.modalCtx.id)){ closeModal(); toast("Stay deleted"); } break;
-    case "delete-work": if (armed(a) && await remove("work", S.modalCtx.id)){ closeModal(); toast("Task deleted"); } break;
+    case "delete-space": askDeleteSpace(S.modalCtx.id); break;
+    case "delete-stay": askDeleteStay(S.modalCtx.id); break;
+    case "delete-event": askDeleteEvent(S.modalCtx.id); break;
+    case "delete-work": if (armed(a) && await applyOps([{ coll: "work", id: S.modalCtx.id, del: true }], { msg: "Task deleted", undo: true })) closeModal(); break;
     case "add-photos": S.photoTarget = id; $("#photoInput").value = ""; $("#photoInput").click(); break;
     case "fp-add": S.photoTarget = "__form__"; $("#photoInput").value = ""; $("#photoInput").click(); break;
     case "fp-cover": if (S.fp){ const k = Number(a.dataset.i), [p] = S.fp.list.splice(k, 1); S.fp.list.unshift(p); renderFormPhotos(); } break;
@@ -2254,22 +2613,20 @@ document.addEventListener("click", async e => {
     case "pick-space": { const sel = $("#st-space"); if (sel){ sel.value = id; sel.dispatchEvent(new Event("change", { bubbles: true })); } break; }
     case "find-book": stayForm(null, { spaceId: id, start: S.find.from, end: S.find.to, headcount: S.find.people }); break;
     case "find-clear": S.find = { from: "", to: "", people: 1 }; renderCalendar(); break;
-    case "toast-action": if (toastAction){ const f = toastAction.fn; toastAction = null; $("#toastRoot").innerHTML = ""; if (await f()) toast("Undone"); } break;
+    case "toast-action": if (toastAction){ const f = toastAction.fn; toastAction = null; $("#toastRoot").innerHTML = ""; const done = toastDone; if (await f()) toast(done || "Undone"); } break;
     case "new-event": eventForm(null); break;
     case "edit-event": if (writable()) eventForm(id); break;
-    case "delete-event": { if (!armed(a)) break; const eid = S.modalCtx.id;
-      if (await remove("events", eid)){ for (const r of (D().attend || []).filter(r => r.eventId === eid)) await remove("attend", r.id); closeModal(); closeDrawer(); toast("Event deleted"); }
-      break; }
     case "event-people": if (writable()) rosterForm(id); break;
     case "rf-add": if (S.rf){ S.rf.push({ name: "", role: "participant" }); renderRoster(); const ins = document.querySelectorAll(".rf-name"); ins[ins.length - 1].focus(); } break;
     case "rf-del": if (S.rf){ const [r] = S.rf.splice(Number(a.dataset.k), 1); if (r && r.id) S.rfGone.push(r.id); renderRoster(); } break;
     case "copy-link": try { await navigator.clipboard.writeText(a.dataset.url); toast("Link copied"); } catch { toast("Select the link and copy it."); } break;
-    case "sign-out": lsSet("rb-token", ""); clearCaches(); location.reload(); break;
+    case "sign-out": lsSet("rb-token", ""); lsSet("rb-outbox-v1", ""); clearCaches(); location.reload(); break;
     case "go-visitors": setView("visitors"); break;
     case "go-events": setView("events"); break;
     case "go-calendar": setView("calendar"); break;
     case "open-event": openEvent(id); break;
-    case "event-book": { const ev = (D().events || []).find(x => x.id === a.dataset.ev); if (ev) stayForm(null, { spaceId: id || (D().spaces.find(isHold) || {}).id, start: ev.start, end: addDays(ev.last, 1), category: "workshop" }); break; }
+    case "event-book": { const ev = (D().events || []).find(x => x.id === a.dataset.ev); if (ev) stayForm(null, { spaceId: id || (holdSpace() || {}).id, start: ev.start, end: addDays(ev.last, 1), category: "workshop", evId: ev.id }); break; }
+    case "pick-name": { const el = $("#st-name"); if (!el) break; const f = a.dataset.from, t = a.dataset.to; el.value = S.modalCtx.id ? t : joinNames(splitNames(el.value).map(x => norm(x) === norm(f) ? t : x)); el.dispatchEvent(new Event("input", { bubbles: true })); break; }
     case "reorder-start": startReorder(); break;
     case "reorder-cancel": S.reorder = false; S.ro = null; renderSpaces(); break;
     case "reorder-done": finishReorder(); break;
@@ -2346,7 +2703,18 @@ function makeDemo(){
 /* ---------- boot ---------- */
 { const z = ({ weeks: "week", months: "month" })[lsGet("rb-acc-zoom")] || lsGet("rb-acc-zoom"); if (["week","month","quarter","year"].includes(z)) S.cal.zoom = z;
   setView("calendar", true); renderAll(); }
+// What people type straight into the sheet is made usable: dates in other formats, a missing "Needs a space" row
+function tidy(d){
+  const o = { ...d, stays: (d.stays || []).map(x => ({ ...x, start: isoDate(x.start), end: isoDate(x.end) })), work: (d.work || []).map(x => ({ ...x, blockStart: isoDate(x.blockStart), blockEnd: isoDate(x.blockEnd) })),
+    events: (d.events || []).map(x => ({ ...x, start: isoDate(x.start), last: isoDate(x.last) })), spaces: (d.spaces || []).map(x => ({ ...x, readyBy: isoDate(x.readyBy) })) };
+  if (!S.visit && o.spaces.length && !o.spaces.some(sp => isHold(sp) && !isGone(sp))) o.spaces.push({ id: "unassigned", name: "Needs a space", order: -1, condition: "ready", idealOcc: 0, maxOcc: 0, holding: true, virtual: true });
+  return o;
+}
 function subscribeAll(db){
+  if (db.onAll){
+    db.onAll(d => { S.real = tidy({ ...d, people: d.people || [], attend: d.attend || [], settings: (d.settings || []).find(x => x.id === "main") || {} }); ["spaces","stays","work"].forEach(k => S.loaded.add(k)); S.slow = false; if (!S.demo) renderAll(); });
+    renderAll(); return;
+  }
   const timer = setTimeout(() => { if (S.loaded.size < 3){ S.slow = true; renderNotice(); } }, 10000);
   const onErr = () => { clearTimeout(timer); S.slow = false; renderAll(); };
   db.collection("attend").onSnapshot(snap => { S.real.attend = snap.docs.map(d => ({ id: d.id, ...d.data() })); if (!S.demo && (S.openEvent || S.view === "events")) renderAll(); }, () => {});
@@ -2354,7 +2722,7 @@ function subscribeAll(db){
   db.collection("events").onSnapshot(snap => { S.real.events = snap.docs.map(d => ({ id: d.id, ...d.data() })); if (!S.demo && S.view === "calendar") renderCalendar(); }, () => {});
   for (const coll of ["spaces","stays","work"]){
     db.collection(coll).onSnapshot(snap => {
-      S.real[coll] = snap.docs.map(d => ({ id: d.id, ...d.data() })); pxReset();
+      S.real[coll] = snap.docs.map(d => ({ id: d.id, ...d.data() })); S.real = tidy({ ...S.real, spaces: S.real.spaces.filter(sp => !sp.virtual) }); pxReset();
       if (!snap.metadata.fromCache) S.loaded.add(coll);
       if (S.loaded.size >= 3){ clearTimeout(timer); S.slow = false; }
       if (!S.demo) renderAll();
@@ -2380,59 +2748,69 @@ function authLost(){
   lsSet("rb-token", ""); S.token = ""; S.canWrite = false; clearCaches();
   toast("Please sign in again."); showLogin();
 }
+const OUTBOX = "rb-outbox-v1", COLLS = ["spaces","stays","work","events","people","attend","settings"];
 function gasDb(){
-  let data = { spaces: [], stays: [], work: [], events: [], people: [], attend: [], settings: [] }, ready = false, queue = Promise.resolve(), pending = 0;
+  const cached = readCache(CACHE_TEAM), blank = { spaces: [], stays: [], work: [], events: [], people: [], attend: [], settings: [] };
+  let data = cached ? { ...blank, ...cached.data } : blank, ready = !!cached, seen = "", edits = 0, busy = false, tries = 0, timer = 0, api = 0;
+  // changes not yet confirmed by the sheet; kept on this device so a dropped connection or a closed tab doesn't lose them
+  let outbox = []; try { const o = JSON.parse(lsGet(OUTBOX) || "null"); if (o && Date.now() - o.at < 86400000 && Array.isArray(o.ops)) outbox = o.ops; } catch {}
   const subs = [];
-  const cached = readCache(CACHE_TEAM);
-  if (cached){ data = cached.data; S.peopleOk = Array.isArray(data.people); S.attendOk = Array.isArray(data.attend); data.people = data.people || []; ready = true; S.stale = cached.at; }
-  const snapOf = l => {
-    const list = data[l.coll] || [];
-    if (l.id){ const r = list.find(x => x.id === l.id); return { id: l.id, exists: !!r, data: () => r ? { ...r } : undefined, metadata: { fromCache: false, hasPendingWrites: false } }; }
-    const docs = list.map(r => ({ id: r.id, exists: true, data: () => { const { id, ...rest } = r; return rest; } }));
-    return { docs, size: docs.length, empty: !docs.length, metadata: { fromCache: false, hasPendingWrites: false } };
-  };
-  const fireAll = () => subs.forEach(l => l.cb(snapOf(l)));
+  if (cached){ S.peopleOk = Array.isArray(cached.data.people); S.attendOk = Array.isArray(cached.data.attend); S.stale = cached.at; }
+  const keep = () => lsSet(OUTBOX, outbox.length ? JSON.stringify({ at: Date.now(), ops: outbox }) : "");
+  const fire = () => { writeCache(CACHE_TEAM, data); subs.forEach(cb => cb(data)); };
+  const put = ops => ops.forEach(o => { const l = data[o.coll] || []; data = { ...data, [o.coll]: o.doc ? (l.some(x => x.id === o.id) ? l.map(x => x.id === o.id ? o.doc : x) : [...l, o.doc]) : l.filter(x => x.id !== o.id) }; });
+  if (outbox.length) put(outbox);
   async function load(){
-    const r = await gasCall({ action: "all", token: S.token });
+    if (busy || outbox.length) return flush();
+    const mark = edits, r = await gasCall({ action: "all", token: S.token });
     if (r.error === "auth") return authLost();
     if (r.error) throw r;
-    if (pending) return; // a save is on its way; the next load will catch up
-    S.peopleOk = Array.isArray(r.people);
-    data = { spaces: r.spaces || [], stays: r.stays || [], work: r.work || [], events: r.events || [], settings: r.settings || [] };
-    if (S.peopleOk) data.people = r.people;
-    S.attendOk = Array.isArray(r.attend);
-    data.attend = r.attend || [];
-    ready = true; S.stale = 0; S.offline = false; writeCache(CACHE_TEAM, data); fireAll();
+    if (mark !== edits || outbox.length) return; // something changed here while this was on its way, so it's already out of date
+    api = Number(r.v) || 0; S.peopleOk = Array.isArray(r.people); S.attendOk = Array.isArray(r.attend);
+    const next = {}; COLLS.forEach(k => { next[k] = r[k] || []; });
+    const was = S.stale || S.offline; ready = true; S.stale = 0; S.offline = false;
+    const now = JSON.stringify(next);
+    if (now === seen && now === JSON.stringify(data)){ if (was) renderAll(); return; }
+    seen = now; data = next; fire();
   }
-  const send = body => {
-    pending++;
-    queue = queue.then(() => gasCall({ ...body, token: S.token }))
-      .then(r => { if (r && r.error === "auth") authLost(); else if (r && r.error) throw r; })
-      .catch(() => { toast("A change didn't save. Reloading the list.", 5000); pending = 0; load().catch(() => {}); })
-      .finally(() => { pending = Math.max(0, pending - 1); });
-    return queue;
-  };
-  const clean = body => { const o = {}; Object.keys(body).forEach(k => { if (k[0] !== "_") o[k] = body[k]; }); return o; };
-  const ref = (coll, id) => ({ id,
-    async set(body){
-      const doc = { id, ...clean(body) }, list = data[coll] || (data[coll] = []);
-      const i = list.findIndex(x => x.id === id); if (i >= 0) list[i] = doc; else list.push(doc);
-      writeCache(CACHE_TEAM, data); fireAll(); send({ action: "save", coll, doc });
-    },
-    async delete(){ data[coll] = (data[coll] || []).filter(x => x.id !== id); writeCache(CACHE_TEAM, data); fireAll(); send({ action: "delete", coll, id }); },
-    onSnapshot(cb){ const l = { coll, id, cb }; subs.push(l); if (ready) cb(snapOf(l)); return () => {}; },
-  });
-  const genId = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36)).replace(/-/g, "").slice(0, 20);
-  const poll = () => { if (!document.hidden && !pending && !(drag && drag.started) && S.token) load().catch(() => {}); };
+  async function flush(){
+    if (busy || !outbox.length) return;
+    busy = true; clearTimeout(timer); let lost = false;
+    while (outbox.length){
+      const part = outbox.slice(0, api >= 5 ? 60 : 1);
+      let r = null;
+      try { r = await gasCall(part.length > 1 ? { action: "batch", token: S.token, ops: part } : part[0].doc ? { action: "save", token: S.token, coll: part[0].coll, doc: part[0].doc } : { action: "delete", token: S.token, coll: part[0].coll, id: part[0].id }); } catch {}
+      if (r && r.error === "auth"){ busy = false; return authLost(); }
+      if (r && !r.error){ outbox = outbox.slice(part.length); keep(); tries = 0; saveNote(); continue; }
+      tries++;
+      if (r && r.error && (tries >= 4 || r.error === "bad_request")){ outbox = outbox.slice(part.length); keep(); tries = 0; lost = true; continue; } // the sheet refuses it for good
+      busy = false; saveNote(); timer = setTimeout(flush, [600, 1500, 4000, 8000][tries - 1] || 15000); return;
+    }
+    busy = false; edits++; saveNote();
+    if (lost){ toast("One change couldn't be saved. Showing what's in the sheet.", 6000); seen = ""; }
+    if (lost || S.stale) load().catch(() => {});
+  }
+  const saveNote = () => { const el = $("#saveNote"), wait = outbox.length && tries >= 2; el.hidden = !wait; if (wait) el.textContent = `No connection. ${plural(outbox.length, "change", "changes")} waiting to save.`; };
+  const poll = () => { if (!document.hidden && !busy && !(drag && drag.started) && S.token) load().catch(() => {}); };
   setInterval(poll, 30000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+  window.addEventListener("online", () => { flush(); poll(); });
   S.dbReload = () => load().catch(() => {});
-  load().catch(() => { S.offline = true; renderNotice(); if (!ready) toast("Couldn't load the list. Check your connection and reload.", 6000); });
+  setTimeout(() => load().catch(() => { S.offline = true; renderNotice(); if (!ready) toast("Couldn't load the list. Check your connection and reload.", 6000); }), 0);
+  const genId = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36)).replace(/-/g, "").slice(0, 20);
   return {
-    collection: coll => ({ doc: id => ref(coll, id || genId()), onSnapshot(cb){ const l = { coll, cb }; subs.push(l); if (ready) cb(snapOf(l)); return () => {}; } }),
-    doc: path => { const [c, i] = path.split("/"); return ref(c, i); },
+    batch(ops){ edits++; put(ops); outbox = [...outbox, ...ops]; keep(); fire(); flush(); },
+    collection: () => ({ doc: () => ({ id: genId() }) }),
+    onAll(cb){ subs.push(cb); if (ready) cb(data); },
   };
 }
+// Left open past midnight: start again on the new day, unless someone is in the middle of something
+document.addEventListener("visibilitychange", () => {
+  const n = new Date(), d = `${n.getFullYear()}-${pad(n.getMonth()+1)}-${pad(n.getDate())}`;
+  if (!document.hidden && d !== TODAY && !$("#modalRoot").innerHTML && !S.reorder) location.reload();
+});
+setInterval(() => { if (!document.hidden) document.dispatchEvent(new Event("rb-day")); }, 60000);
+document.addEventListener("rb-day", () => { const n = new Date(); if (n.getDate() !== now.getDate() && !$("#modalRoot").innerHTML && !S.reorder && !(drag && drag.started)) location.reload(); });
 function gasAssets(){
   return {
     async upload(blob, opts){
@@ -2480,7 +2858,7 @@ async function hostedBoot(cfg){
   S.photoBase = "https://drive.google.com/thumbnail?sz=w1600&id=";
   if (new URLSearchParams(location.search).has("visit")){
     S.visit = true; document.body.classList.add("visit-mode"); setView("visitors", false);
-    const show = d => { S.real = { spaces: d.spaces || [], stays: d.stays || [], work: d.blocks || [], events: [], people: [], attend: [], settings: d.settings || {} }; ["spaces","stays","work"].forEach(k => S.loaded.add(k)); renderAll(); };
+    const show = d => { S.real = tidy({ spaces: d.spaces || [], stays: d.stays || [], work: d.blocks || [], events: [], people: [], attend: [], settings: d.settings || {} }); ["spaces","stays","work"].forEach(k => S.loaded.add(k)); renderAll(); };
     const c = readCache(CACHE_PUB);
     if (c) show(c.data); else $("#pubBody").innerHTML = `<p class="faint">Loading…</p>`;
     let data; try { data = await gasCall({ action: "public" }); } catch {}
