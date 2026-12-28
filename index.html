@@ -184,6 +184,9 @@ button.li:disabled{cursor:default}
 .li .grow{flex:1;min-width:0}
 .li .t{font-weight:500}
 .li .s{font-size:13.5px;color:var(--ink-2)}
+.wait{display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;padding:64px 24px;background:var(--surface);border-radius:var(--r);box-shadow:var(--shadow-sm)}
+.wait b{font-weight:600}.wait p{margin:0;color:var(--ink-2);max-width:40ch}.wait .spin{width:26px;height:26px}
+body.first-load .view{display:none!important}
 .none{padding:14px;color:var(--ink-3);font-size:14.5px}
 .warnbox{padding:10px 14px;border-radius:var(--r-sm);background:var(--crit-soft);color:var(--crit);font-size:14.5px}
 
@@ -737,7 +740,8 @@ const isGone = sp => !sp || sp.condition === "removed";
 const liveSpaces = () => D().spaces.filter(sp => !isGone(sp));
 const holdSpace = () => liveSpaces().find(isHold);
 const liveWork = () => D().work.filter(w => !isGone(space(w.spaceId)));
-const writable = () => S.demo || (S.canWrite && !S.stale);
+const firstLoad = () => !!(S.hosted && !S.visit && !S.demo && S.db && !S.loaded.size); // signed in, but nothing from the sheet yet
+const writable = () => S.demo || (S.canWrite && !S.stale && !firstLoad());
 
 /* ---------- derived ---------- */
 const activeStays = () => PX().active;
@@ -913,7 +917,8 @@ function personById(id){
 }
 const typeOf = p => !p ? "guest" : p.type === "threemonth" ? "longterm" : TYPE_KEYS.has(p.type) ? p.type : "guest";
 const spName = st => { const s = spaceOf(st); return s && !isHold(s) ? s.name : "Needs a space"; };
-const range = x => `${fmtY(x.start)} – ${x.end ? fmtY(x.end) : "no end date"}`;
+const rough = x => !!x && !!x.approx && !/^(no|false)$/i.test(x.approx); // dates marked as approximate
+const range = x => `${rough(x) ? "~ " : ""}${fmtY(x.start)} – ${x.end ? fmtY(x.end) : "no end date"}`;
 // A resident's own home stays theirs while they spend a few nights elsewhere, so that is not a clash
 const isHomeStay = st => isRes(spaceOf(st)) && !isGone(spaceOf(st)) && typeOf(personOfStay(st)) === "resident";
 // Dates where one person is booked in two places
@@ -966,9 +971,21 @@ function setRepCount(){
   const n = liveWork().filter(w => w.status !== "done").length;
   document.querySelectorAll("[data-repcount]").forEach(el => { el.textContent = n ? String(n) : ""; });
 }
+const SLOW_MS = 8000, GIVEUP_MS = 75000;
+// What to show in place of the list while the sheet is being read for the first time on this device
+const waitPanel = (state, act) => state === "failed"
+  ? `<div class="wait" role="status"><b>Couldn't get the list</b><p>Check your connection and try again. Nothing has been lost.</p><button class="btn primary" data-act="${act}">Try again</button></div>`
+  : `<div class="wait" role="status"><span class="spin" aria-hidden="true"></span><b>Getting the list from the sheet…</b>${state === "slow" ? `<p>The first time on a device can take up to a minute.</p>` : ""}</div>`;
+let waitT = [];
+function startWait(){
+  waitT.forEach(clearTimeout); S.offline = false; S.waitSlow = false;
+  waitT = [setTimeout(() => { S.waitSlow = true; if (firstLoad()) renderNotice(); }, SLOW_MS), setTimeout(() => { if (firstLoad()){ S.offline = true; renderNotice(); } }, GIVEUP_MS)];
+}
 function renderNotice(){
-  const el = $("#notice"); let h = "";
-  if (S.hosted && !S.visit && S.stale) h = `<div class="banner info sync"><span class="spin" aria-hidden="true"></span><span class="grow">${S.offline ? `Can't reach the sheet right now. Showing your saved copy from ${ago(S.stale)}. Editing is paused until it reconnects.` : `Showing your saved copy from ${ago(S.stale)}. Getting the latest…`}</span></div>`;
+  const el = $("#notice"), first = firstLoad(); let h = "";
+  document.body.classList.toggle("first-load", first);
+  if (first) h = waitPanel(S.offline ? "failed" : S.waitSlow ? "slow" : "", "load-again");
+  else if (S.hosted && !S.visit && S.stale) h = `<div class="banner info sync"><span class="spin" aria-hidden="true"></span><span class="grow">${S.offline ? `Can't reach the sheet right now. Showing your saved copy from ${ago(S.stale)}. Editing is paused until it reconnects.` : `Showing your saved copy from ${ago(S.stale)}. Getting the latest…`}</span></div>`;
   else if (S.demo) h = `<div class="banner"><span class="grow"><b>Example data.</b> Nothing here is saved or real.</span><button class="btn sm" data-act="demo-off">Back to the real list</button></div>`;
   else if (!S.db && S.connected) h = `<div class="banner"><span class="grow">The shared list isn't reachable in this view. Open the page signed in to see and edit it.</span><button class="btn sm" data-act="demo-on">See an example</button></div>`;
   else if (S.slow) h = `<div class="banner"><span class="grow">Still connecting. What you see may be out of date.</span></div>`;
@@ -1169,7 +1186,7 @@ function renderPersonDrawer(){
   const twins = w && !p.virtual ? likeName(p.name, p.id).filter(o => !o.virtual) : [];
   const facts = [["With", mates.map(o => `<button class="linkish" data-act="open-person" data-id="${esc(o.id)}">${esc(o.name)}</button>`).join(", ")], ["Event", roles.map(([r, ev]) => `<button class="linkish" data-act="open-event" data-id="${esc(ev.id)}">${esc(ev.name)}</button> · ${esc(label(ROLES, r.role).toLowerCase())}`).join("<br>")], ["Contact", p.contact ? linkify(p.contact) : ""], ["Arrival", p.arrival ? esc(p.arrival) : ""], ["Expected", !upcoming.length && p.when ? esc(p.when) : ""]].filter(f => f[1]);
   const row = x => `<button class="li${S.focusStay === x.id ? " focus" : ""}" data-act="edit-stay" data-id="${esc(x.id)}" ${w ? "" : "disabled"}>
-      <span class="grow"><span class="t">${esc(spName(x))}</span>${heads(x) > 1 ? ` <span class="faint">×${heads(x)}</span>` : ""}<br><span class="s">${fmtY(x.start)} – ${x.end ? fmtY(x.end) : "no end date"}${x.end ? ` · ${diff(x.start, x.end)} nights` : ""}${x.status === "hold" ? " · on hold" : ""}</span></span>
+      <span class="grow"><span class="t">${esc(spName(x))}</span>${heads(x) > 1 ? ` <span class="faint">×${heads(x)}</span>` : ""}<br><span class="s">${range(x)}${x.end ? ` · ${diff(x.start, x.end)} nights` : ""}${x.status === "hold" ? " · on hold" : ""}</span></span>
       ${covers(x, TODAY) ? `<span class="chip">Here now</span>` : ""}${w ? `<span class="faint" aria-hidden="true">›</span>` : ""}</button>`;
   const keepScroll = !fresh && root.querySelector(".drawer") ? root.querySelector(".drawer").scrollTop : 0;
   root.innerHTML = `<div class="scrim" data-act="close-drawer" style="${fresh ? "" : "animation:none"}"></div>
@@ -1292,15 +1309,15 @@ function blocksForRow(sts){
   const segs = new Map();
   [...sts].sort(byStart).forEach(x => {
     const pk = x.party || personKey(x), k = pk + "|" + x.start + "|" + (x.end || "");
-    if (!segs.has(k)){ segs.set(k, { key: pk, party: pk, start: x.start, end: x.end, ids: [], names: [], heads: 0, hold: true }); }
-    const s = segs.get(k); s.ids.push(x.id); s.names.push(personName(x)); s.heads += heads(x); s.hold = s.hold && x.status === "hold";
+    if (!segs.has(k)){ segs.set(k, { key: pk, party: pk, start: x.start, end: x.end, ids: [], names: [], heads: 0, hold: true, rough: false }); }
+    const s = segs.get(k); s.ids.push(x.id); s.names.push(personName(x)); s.heads += heads(x); s.hold = s.hold && x.status === "hold"; s.rough = s.rough || rough(x);
   });
   // 2. back-to-back segments of the same people join into one block
   const out = [];
   [...segs.values()].sort(byStart).forEach(s => {
     const name = joinNames(s.names), last = out[out.length - 1];
-    if (last && last.key === s.key && last.name === name && last.end && last.end === s.start && last.hold === s.hold){ last.end = s.end; last.ids.push(...s.ids); last.segs++; }
-    else out.push({ key: s.key, party: s.party, name, hc: s.names.length === 1 ? s.heads : 1, heads: s.heads, start: s.start, end: s.end, ids: s.ids.slice(), hold: s.hold, segs: 1 });
+    if (last && last.key === s.key && last.name === name && last.end && last.end === s.start && last.hold === s.hold){ last.end = s.end; last.ids.push(...s.ids); last.segs++; last.rough = last.rough || s.rough; }
+    else out.push({ key: s.key, party: s.party, name, hc: s.names.length === 1 ? s.heads : 1, heads: s.heads, start: s.start, end: s.end, ids: s.ids.slice(), hold: s.hold, rough: s.rough, segs: 1 });
   });
   return out;
 }
@@ -1372,14 +1389,14 @@ function renderCalendar(){
     items.forEach(it => {
       const l = Math.max(0, diff(start, it.start)), r = it.end ? Math.min(days, diff(start, it.end)) : days;
       if (r <= l) return;
-      const textW = String(it.name || "").length * 7.3 + (it.hc > 1 ? 24 : 0) + (it.hold ? 38 : 0) + 18, barW = (r - l) * cw - 2;
+      const textW = String(it.name || "").length * 7.3 + (it.hc > 1 ? 24 : 0) + (it.hold ? 38 : 0) + (it.rough ? 13 : 0) + 18, barW = (r - l) * cw - 2;
       const spill = barW < textW && laneNext(it) - r * cw >= textW + 4 ? " spill" : "";
       const style = `left:${l * cw + 1}px;width:${Math.max(6, (r - l) * cw - 2)}px;top:${8 + it.lane * 30}px`;
       const when = `${fmt(it.start)} – ${it.end ? fmt(it.end) : "no end date"}`;
       if (it.kind === "nr"){ bars += `<span class="bar nrb" style="${style}" title="${esc(it.name)}"><span class="n">${esc(it.name)}</span></span>`; return; }
       if (it.kind === "blk"){ bars += `<button class="bar blk${spill}" data-act="edit-work" data-kind="blk" data-id="${esc(it.ids[0])}" ${writable() ? "" : "disabled"} style="${style}" title="Repairs: ${esc(it.name)} · ${when}"><span class="n">Repairs · ${esc(it.name)}</span></button>`; return; }
       const multi = it.segs > 1;
-      bars += `<button class="bar${spill} ${it.hold ? "hold" : ""} ${!it.end ? "open-end" : ""} ${it.clash ? "clash" : ""}" data-act="${isHold(sp) && writable() ? "edit-stay" : "bar"}" data-kind="${multi ? "stay-multi" : "stay"}" data-id="${esc(it.ids[0])}" data-ids="${esc(it.ids.join(","))}" style="${style}" title="${esc(it.name)}${it.hc > 1 ? ` (${it.hc})` : ""} · ${when}${it.hold ? " · on hold" : ""}"><span class="n">${esc(it.name)}${it.hc > 1 ? ` <small>×${it.hc}</small>` : ""}${it.hold ? ` <small>· hold</small>` : ""}</span>${!multi && it.end && writable() ? `<span class="grip" aria-hidden="true"></span>` : ""}</button>`;
+      bars += `<button class="bar${spill} ${it.hold ? "hold" : ""} ${!it.end ? "open-end" : ""} ${it.clash ? "clash" : ""}" data-act="${isHold(sp) && writable() ? "edit-stay" : "bar"}" data-kind="${multi ? "stay-multi" : "stay"}" data-id="${esc(it.ids[0])}" data-ids="${esc(it.ids.join(","))}" style="${style}" title="${esc(it.name)}${it.hc > 1 ? ` (${it.hc})` : ""} · ${when}${it.rough ? " · dates approximate" : ""}${it.hold ? " · on hold" : ""}"><span class="n">${it.rough ? "~ " : ""}${esc(it.name)}${it.hc > 1 ? ` <small>×${it.hc}</small>` : ""}${it.hold ? ` <small>· hold</small>` : ""}</span>${!multi && it.end && writable() ? `<span class="grip" aria-hidden="true"></span>` : ""}</button>`;
     });
     let rowCls = isLast(sp) ? "lastrow" : "", sub = "";
     if (isHold(sp)){ rowCls = "holdrow"; sub = items.length ? (window.matchMedia("(hover: none)").matches ? "tap a name to place it" : "drag into a space") : "nobody waiting"; }
@@ -1722,7 +1739,7 @@ function openModal(title, bodyHtml, footHtml, onSubmit, onInput){
   const f = $("#mform");
   f.addEventListener("submit", e => { e.preventDefault(); doSubmit(); });
   if (onInput){ f.addEventListener("input", onInput); f.addEventListener("change", onInput); onInput(); }
-  if (window.innerWidth > 720){ const first = f.querySelector("input,select,textarea"); if (first) setTimeout(() => first.focus(), 30); }
+  if (window.innerWidth > 720){ const first = f.querySelector("input,select,textarea"); if (first) setTimeout(() => { if (!f.contains(document.activeElement)) first.focus(); }, 30); }
 }
 async function doSubmit(){
   if (!modalSubmit || modalBusy) return;
@@ -1940,6 +1957,7 @@ function stayForm(id, preset = {}){
       <label class="f"><span>Arrives</span><input id="st-start" type="date" value="${esc(st.start)}"></label>
       <label class="f"><span>Leaves <small>(blank = no end)</small></span><input id="st-end" type="date" value="${esc(st.end || "")}"></label>
     </div>
+    <div class="checks"><label><input type="checkbox" id="st-rough"${rough(st) ? " checked" : ""}>Dates are approximate</label></div>
     ${mates.length ? `<div class="checks"><label><input type="checkbox" id="st-follow" checked>Same changes for ${esc(joinNames(mates.map(personName)))}</label></div>` : ""}
     <label class="f" id="st-movewrap" hidden><span>Moving on</span><input id="st-movefrom" type="date" value="${TODAY}">
       <small>Nights before this date stay in ${esc(oldSp ? oldSp.name : "the current space")}.</small></label>
@@ -1953,7 +1971,7 @@ function stayForm(id, preset = {}){
     </div>
     <label class="f"><span>Notes</span><textarea id="st-notes" maxlength="1000">${esc(st.notes)}</textarea></label>
   `, footer(id ? "Save" : "Book", id ? "delete-stay" : ""), async () => {
-    const f = read(), type = fv("st-type"), status = fv("st-status"), notes = fv("st-notes");
+    const f = read(), type = fv("st-type"), status = fv("st-status"), notes = fv("st-notes"), approx = ticked("st-rough") ? "yes" : "";
     if (!f.names.length){ toast("Add who is staying."); $("#st-name").focus(); return false; }
     if (!validDate(f.start)){ toast("Pick an arrival date."); return false; }
     if (!f.okDates){ toast("Leaving has to be after arriving."); return false; }
@@ -1975,8 +1993,8 @@ function stayForm(id, preset = {}){
       party = (f.others.find(o => o.party) || {}).party || party || newId("stays");
       f.others.filter(o => o.party !== party).forEach(o => ops.push({ coll: "stays", doc: { ...D().stays.find(x => x.id === o.id), party } }));
     }
-    const base = who.map((w, k) => ({ ...(live || {}), id: id || newId("stays"), name: w.p ? w.p.name : f.names[k], personId: w.p && !w.p.virtual ? w.p.id : "", spaceId: f.spId, category: w.p ? typeOf(w.p) : type, start: f.start, end: f.end || "", headcount: hc, status, notes, party }));
-    const all = [...base, ...f.follow.map(m => ({ ...(D().stays.find(x => x.id === m.id) || m), spaceId: f.spId, start: f.start, end: f.end || "", status, party }))];
+    const base = who.map((w, k) => ({ ...(live || {}), id: id || newId("stays"), name: w.p ? w.p.name : f.names[k], personId: w.p && !w.p.virtual ? w.p.id : "", spaceId: f.spId, category: w.p ? typeOf(w.p) : type, start: f.start, end: f.end || "", headcount: hc, status, notes, party, approx }));
+    const all = [...base, ...f.follow.map(m => ({ ...(D().stays.find(x => x.id === m.id) || m), spaceId: f.spId, start: f.start, end: f.end || "", status, party, approx }))];
     const split = f.moving && f.mf > f.start;
     all.forEach((d, k) => {
       if (split){
@@ -2619,6 +2637,8 @@ document.addEventListener("click", async e => {
     case "pick-space": { const sel = $("#st-space"); if (sel){ sel.value = id; sel.dispatchEvent(new Event("change", { bubbles: true })); } break; }
     case "find-book": stayForm(null, { spaceId: id, start: S.find.from, end: S.find.to, headcount: S.find.people }); break;
     case "find-clear": S.find = { from: "", to: "", people: 1 }; renderCalendar(); break;
+    case "load-again": startWait(); renderNotice(); S.dbReload(); break;
+    case "page-again": location.reload(); break;
     case "toast-action": if (toastAction){ const f = toastAction.fn; toastAction = null; $("#toastRoot").innerHTML = ""; const done = toastDone; if (await f()) toast(done || "Undone"); } break;
     case "new-event": eventForm(null); break;
     case "edit-event": if (writable()) eventForm(id); break;
@@ -2801,8 +2821,10 @@ function gasDb(){
   setInterval(poll, 30000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
   window.addEventListener("online", () => { flush(); poll(); });
-  S.dbReload = () => load().catch(() => {});
-  setTimeout(() => load().catch(() => { S.offline = true; renderNotice(); if (!ready) toast("Couldn't load the list. Check your connection and reload.", 6000); }), 0);
+  const first = () => load().catch(() => { S.offline = true; renderNotice(); });
+  S.dbReload = () => { if (!ready) startWait(); return first(); };
+  if (!ready) startWait();
+  setTimeout(first, 0);
   const genId = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36)).replace(/-/g, "").slice(0, 20);
   return {
     batch(ops){ edits++; put(ops); outbox = [...outbox, ...ops]; keep(); fire(); flush(); },
@@ -2843,8 +2865,9 @@ function showLogin(){
   $("#loginForm").addEventListener("submit", async e => {
     e.preventDefault();
     const btn = $("#lg-btn"); btn.disabled = true; btn.textContent = "Signing in…"; $("#lg-err").innerHTML = "";
+    const slow = setTimeout(() => { $("#lg-err").innerHTML = `<p class="hint" style="margin:0">Still signing in. This can take up to a minute.</p>`; }, SLOW_MS);
     let r; try { r = await gasCall({ action: "login", user: $("#lg-user").value, pass: $("#lg-pass").value }); } catch { r = { error: "net" }; }
-    btn.disabled = false; btn.textContent = "Sign in";
+    clearTimeout(slow); $("#lg-err").innerHTML = ""; btn.disabled = false; btn.textContent = "Sign in";
     if (!r || !r.token){ $("#lg-err").innerHTML = `<div class="warnbox">${r && r.error === "net" ? "Couldn't reach the server. Check your connection." : "That username and password didn't match."}</div>`; return; }
     S.token = r.token; lsSet("rb-token", r.token);
     $("#loginRoot").innerHTML = ""; startTeam();
@@ -2866,9 +2889,11 @@ async function hostedBoot(cfg){
     S.visit = true; document.body.classList.add("visit-mode"); setView("visitors", false);
     const show = d => { S.real = tidy({ spaces: d.spaces || [], stays: d.stays || [], work: d.blocks || [], events: [], people: [], attend: [], settings: d.settings || {} }); ["spaces","stays","work"].forEach(k => S.loaded.add(k)); renderAll(); };
     const c = readCache(CACHE_PUB);
-    if (c) show(c.data); else $("#pubBody").innerHTML = `<p class="faint">Loading…</p>`;
+    if (c) show(c.data); else $("#pubBody").innerHTML = waitPanel();
+    const slow = c ? 0 : setTimeout(() => { $("#pubBody").innerHTML = waitPanel("slow"); }, SLOW_MS);
     let data; try { data = await gasCall({ action: "public" }); } catch {}
-    if (!data || data.error){ if (!c) $("#pubBody").innerHTML = `<div class="none">This page couldn't load. Try again in a moment.</div>`; return; }
+    clearTimeout(slow);
+    if (!data || data.error){ if (!c) $("#pubBody").innerHTML = waitPanel("failed", "page-again"); return; }
     writeCache(CACHE_PUB, data); show(data); return;
   }
   S.token = lsGet("rb-token") || "";
