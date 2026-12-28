@@ -924,7 +924,7 @@ function selfClashes(p){
 }
 const rolesOf = p => (D().attend || []).filter(r => r.personId === p.id || (!PX().byId.has(r.personId) && norm(r.name) === norm(p.name)));
 const eventById = id => (D().events || []).find(e => e.id === id);
-// "Mike" and "Mike Shufelt" may be the same person entered twice
+// a first name and the same first name with a last name may be one person entered twice
 function likeName(name, skipId){
   const w = norm(name).split(" ").filter(Boolean); if (!w.length) return [];
   return PX().list.filter(p => { if (p.id === skipId || norm(p.name) === norm(name)) return false; const v = norm(p.name).split(" "); const [a, b] = w.length <= v.length ? [w, v] : [v, w]; return a.length < b.length && a.every((x, i) => b.includes(x) && (i || b[0] === x)); });
@@ -1557,7 +1557,7 @@ function rosterOf(ev){
   return activeStays().filter(x => x.start < to && (!x.end || x.end > ev.start)).map(x => personOfStay(x)).filter(p => p && typeOf(p) === "workshop" && !seen.has(p.id) && seen.add(p.id))
     .map(p => ({ id: "auto:" + p.id, eventId: ev.id, personId: p.id, name: p.name, role: "participant" }));
 }
-// A name typed loosely: "Emily" finds Emily Randall when she is the only one
+// A name typed loosely: "Ana" finds Ana Lee when she is the only one
 function findPersonLoose(name){
   const exact = findPerson(name); if (exact) return exact;
   const hits = likeName(name).filter(p => norm(p.name).startsWith(norm(name) + " "));
@@ -1914,7 +1914,8 @@ function stayForm(id, preset = {}){
     const okDates = validDate(start) && (!end || (validDate(end) && end > start));
     const moving = !!id && spId !== st.spaceId && st.start < TODAY && (!st.end || st.end > TODAY);
     const mf = fv("st-movefrom"), from = moving && validDate(mf) && mf > start ? mf : start;
-    const follow = mates.length && ticked("st-follow") ? mates : [];
+    const isThem = m => found.some(p => p && p.id === (personOfStay(m) || {}).id); // renamed to a housemate: their own stay isn't one that follows
+    const follow = mates.length && ticked("st-follow") ? mates.filter(m => !isThem(m)) : [];
     const team = [...found.filter(Boolean), ...follow.map(personOfStay).filter(Boolean)];
     const skip = new Set([id, ...follow.map(m => m.id)].filter(Boolean)), ex = { id, people: new Set(team.map(p => p.id)) };
     const own = names.length > 1 ? names.length : Math.max(1, Math.round(num(fv("st-hc"), 1)));
@@ -1929,7 +1930,7 @@ function stayForm(id, preset = {}){
     return { raw, names, found, fresh, start, end, spId, sp, okDates, moving, mf, from, follow, team, skip, ex, hc: own + follow.length + peopleIn(kept), kept, others, canShare, share: canShare && ticked("st-share"), around, fix: ticked("st-fix") };
   };
   openModal(id ? "Edit stay" : "New stay", `
-    <label class="f"><span>Who</span><input id="st-name" list="peopleNames" value="${esc(name0)}" placeholder="${id ? "Name" : "Name, or several: Mickey and Leah"}" maxlength="120" autocomplete="off"><small class="sub" id="st-who"></small></label>
+    <label class="f"><span>Who</span><input id="st-name" list="peopleNames" value="${esc(name0)}" placeholder="${id ? "Name" : "Name, or several: Ana and Leo"}" maxlength="120" autocomplete="off"><small class="sub" id="st-who"></small></label>
     <div id="st-like" class="fits"></div>
     <div class="f2">
       <label class="f"><span>Space</span><select id="st-space">${sps.map(sp => `<option value="${esc(sp.id)}"${sp.id === st.spaceId ? " selected" : ""}>${esc(sp.name)}</option>`).join("")}</select></label>
@@ -1977,8 +1978,13 @@ function stayForm(id, preset = {}){
     const base = who.map((w, k) => ({ ...(live || {}), id: id || newId("stays"), name: w.p ? w.p.name : f.names[k], personId: w.p && !w.p.virtual ? w.p.id : "", spaceId: f.spId, category: w.p ? typeOf(w.p) : type, start: f.start, end: f.end || "", headcount: hc, status, notes, party }));
     const all = [...base, ...f.follow.map(m => ({ ...(D().stays.find(x => x.id === m.id) || m), spaceId: f.spId, start: f.start, end: f.end || "", status, party }))];
     const split = f.moving && f.mf > f.start;
-    all.forEach(d => {
-      if (split){ ops.push({ coll: "stays", doc: { ...d, spaceId: st0.spaceId, end: f.mf, party: st.party || "" } }, { coll: "stays", doc: { ...d, id: newId("stays"), start: f.mf } }); }
+    all.forEach((d, k) => {
+      if (split){
+        // the nights before the move join any stay this person already has there, as it will be after the changes above
+        const past = { ...d, spaceId: st0.spaceId, end: f.mf, party: st.party || "" }, pr = k < who.length ? f.found[k] : personOfStay(d), kept = [];
+        if (pr) PX().staysOf(pr).filter(x => x.id !== d.id).forEach(x => { const q = ops.filter(o => o.coll === "stays" && (o.id || (o.doc || {}).id) === x.id).pop(); if (!q || q.doc) kept.push({ ...(q ? q.doc : x) }); });
+        ops.push(...foldStay(past, kept), { coll: "stays", doc: { ...d, id: newId("stays"), start: f.mf } });
+      }
       else ops.push({ coll: "stays", doc: d });
     });
     base.forEach((d, k) => ops.push(...rosterOps(who[k].p, d.category, f.start, f.end, preset.evId)));
@@ -2042,7 +2048,7 @@ function personForm(pid){
   if (!p) return;
   const sts = pid ? PX().staysOf(p) : [], ahead = sts.filter(x => !x.end || x.end > TODAY), held = ahead.filter(x => x.status === "hold"), sps = sortedSpaces(), hold = holdSpace();
   openModal(pid ? "Edit person" : "New person", `
-    <label class="f"><span>Name</span><input id="pp-name" value="${esc(p.name)}" placeholder="${pid ? "Name" : "Name, or several: Mickey and Leah"}" maxlength="${pid ? 80 : 160}"><small class="sub" id="pp-who"></small></label>
+    <label class="f"><span>Name</span><input id="pp-name" value="${esc(p.name)}" placeholder="${pid ? "Name" : "Name, or several: Ana and Leo"}" maxlength="${pid ? 80 : 160}"><small class="sub" id="pp-who"></small></label>
     <div class="f2">
       <label class="f"><span>Type</span><select id="pp-type">${opt(TYPES, typeOf(p))}</select></label>
       <label class="f"><span>Status</span><select id="pp-status">${opt(PSTATUS.filter(s => s[0] !== "coming" || !ahead.length), PSTATUS.some(s => s[0] === p.status) && !(p.status === "coming" && ahead.length) ? p.status : "confirmed")}</select></label>
