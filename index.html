@@ -503,6 +503,8 @@ details.pastlist .list{background:var(--sunk);box-shadow:none}
 .pill.st-coming{color:var(--occ)}.pill.soft.st-coming{background:var(--occ-soft)}
 .f .sub{font-size:13px;color:var(--ink-3);margin-top:-2px}
 .fieldset{display:flex;flex-direction:column;gap:12px;padding:14px;border-radius:12px;background:var(--sunk)}
+.evpick{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,170px);gap:10px;align-items:center}.evpick small{color:var(--ink-2)}
+.evpick select{width:100%;border:1px solid var(--line-2);background:var(--surface);border-radius:10px;padding:9px 11px;font-size:16px;min-width:0}
 .fieldset > span{font-size:14px;font-weight:500;color:var(--ink-2)}
 #peopleSearch{width:190px}
 @media (max-width:720px){
@@ -2168,6 +2170,9 @@ function personForm(pid){
   const p = pid ? personById(pid) : { type: "guest", status: "confirmed" };
   if (!p) return;
   const sts = pid ? PX().staysOf(p) : [], ahead = sts.filter(x => !x.end || x.end > TODAY), held = ahead.filter(x => x.status === "hold"), sps = sortedSpaces(), hold = holdSpace();
+  // events still to come, and this person's part in each
+  const evs = attendReady() ? (D().events || []).filter(e => validDate(e.start) && validDate(e.last) && e.last >= TODAY).sort((a, b) => a.start.localeCompare(b.start)) : [];
+  const roleAt = ev => pid ? rolesOf(p).find(x => x.eventId === ev.id) : null, evPicked = new Set();
   openModal(pid ? "Edit person" : "New person", `
     <label class="f"><span>Name</span><input id="pp-name" value="${esc(p.name)}" placeholder="${pid ? "Name" : "Name, or several: Ana and Leo"}" maxlength="${pid ? 80 : 160}"><small class="sub" id="pp-who"></small></label>
     <div id="pp-like" class="asks"></div>
@@ -2175,6 +2180,7 @@ function personForm(pid){
       <label class="f"><span>Type</span><select id="pp-type">${opt(TYPES, typeOf(p))}</select></label>
       <label class="f"><span>Status</span><select id="pp-status">${opt(PSTATUS.filter(s => s[0] !== "coming" || !ahead.length), PSTATUS.some(s => s[0] === p.status) && !(p.status === "coming" && ahead.length) ? p.status : "confirmed")}</select></label>
     </div>
+    ${evs.length ? `<div class="fieldset"><span>Events</span>${evs.map(ev => `<label class="evpick"><span>${esc(ev.name)} <small>${esc(evRange(ev))}</small></span><select class="pp-ev" data-ev="${esc(ev.id)}">${opt([["", "Not attending"], ...ROLES], (roleAt(ev) || {}).role || "")}</select></label>`).join("")}</div>` : ""}
     ${held.length ? `<div class="checks" id="pp-heldwrap" hidden><label><input type="checkbox" id="pp-held" checked>Also confirm ${held.length === 1 ? "the stay" : `the ${held.length} stays`} on hold: ${esc(held.map(rangeShort).join("; "))}</label></div>` : ""}
     <label class="f"><span>Description <small>(optional)</small></span><textarea id="pp-desc" maxlength="1000" placeholder="Role, what they're here for, anything worth knowing">${esc(p.description)}</textarea></label>
     <div class="f2">
@@ -2203,6 +2209,7 @@ function personForm(pid){
     if (pid && !live){ toast(`${p.name} was deleted in the meantime.`); return; }
     const fields = { type, status, description: fv("pp-desc"), contact: fv("pp-contact"), arrival: fv("pp-arrival"), when: dated || ahead.length ? "" : fv("pp-when") };
     const party = dated && names.length > 1 ? newId("stays") : "", ops = [];
+    const parts = new Map([...document.querySelectorAll(".pp-ev")].map(e => [e.dataset.ev, e.value]));
     const ids = names.map(name => {
       const id = pid && !p.virtual ? p.id : newId("people"), body = { ...live, ...fields, id, name };
       delete body.virtual; ops.push({ coll: "people", doc: body });
@@ -2214,14 +2221,26 @@ function personForm(pid){
       if (pid) rolesOf(p).forEach(r => { if (r.name !== name || r.personId !== id) ops.push({ coll: "attend", doc: { ...r, personId: id, name } }); });
       if (dated){
         ops.push({ coll: "stays", doc: { id: newId("stays"), name, personId: id, spaceId: fv("pp-space"), category: type, start, end: validDate(end) ? end : "", headcount: 1, status: status === "deciding" ? "hold" : "confirmed", notes: "", party } });
-        ops.push(...rosterOps(body, type, start, end));
       }
+      evs.forEach(ev => {
+        const role = parts.get(ev.id), was = roleAt(ev);
+        if (role && !(was && was.role === role)) ops.push({ coll: "attend", doc: { ...(was || { id: newId("attend"), eventId: ev.id }), personId: id, name, role } });
+        else if (!role && was) ops.push({ coll: "attend", id: was.id, del: true });
+      });
       return id;
     });
     const nm = joinNames(names);
     if (S.openPerson && pid) S.openPerson = ids[0];
     if (!(await applyOps(ops, { msg: pid ? "Saved" : dated ? `${nm} added to the calendar` : `${nm} added`, undo: !pid }))) return false;
-  }, () => {
+  }, e => {
+    // switching someone to Workshop puts them on the event they're here for, unless that was already chosen by hand
+    const t = e && e.target, ps = $("#pp-start"), from = ps && validDate(ps.value) ? ps.value : "";
+    if (t && t.classList.contains("pp-ev")) evPicked.add(t.dataset.ev);
+    evs.filter(ev => !evPicked.has(ev.id) && !roleAt(ev)).forEach(ev => {
+      const here = ahead.some(x => overlap(x.start, x.end, ev.start, evEnd(ev))) || (from && overlap(from, fv("pp-end"), ev.start, evEnd(ev)));
+      const el = [...document.querySelectorAll(".pp-ev")].find(o => o.dataset.ev === ev.id), auto = fv("pp-type") === "workshop" && here && !(pid && typeOf(p) === "workshop");
+      if (el) el.value = auto ? "participant" : "";
+    });
     const names = pid ? [] : splitNames(fv("pp-name")), w = $("#pp-heldwrap");
     whoAsk($("#pp-like"), names);
     $("#pp-who").textContent = names.length > 1 ? `Adds ${names.length} people: ${joinNames(names)}.` : "";
