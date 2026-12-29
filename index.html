@@ -779,9 +779,17 @@ const maxOf = sp => Math.max(num(sp.maxOcc), num(sp.idealOcc), 0);
 const kindOf = sp => sp && (sp.kind === "shared" || sp.kind === "lastResort") ? sp.kind : "regular";
 const isLast = sp => kindOf(sp) === "lastResort";
 const isShared = sp => kindOf(sp) === "shared";
+// A repair closes its space from its start date. With no end date it stays closed until the task is done.
+const closesSpace = w => validDate(w.blockStart) || /^(yes|true)$/i.test(w.closes || "");
+const workDates = w => validDate(w.blockStart) ? [w.blockStart, w.blockEnd] : [w.planStart, w.planEnd];
+function workWhen(w){
+  const [a, b] = workDates(w).map(d => validDate(d) ? d : ""), c = closesSpace(w);
+  if (!a) return c ? "will close the space, no dates yet" : b ? `by ${fmt(b)}` : "";
+  return (c ? "closes the space " : "") + (b && b !== a ? `${fmt(a)} – ${fmt(b)}` : b ? fmt(a) : c ? `from ${fmt(a)} until it's done` : `from ${fmt(a)}`);
+}
 function blocksFor(id){
   return D().work.filter(w => w.spaceId === id && w.status !== "done" && validDate(w.blockStart))
-    .map(w => ({ id: w.id, name: w.task, start: w.blockStart, end: validDate(w.blockEnd) && w.blockEnd > w.blockStart ? w.blockEnd : addDays(w.blockStart, 1) }));
+    .map(w => ({ id: w.id, name: w.task, start: w.blockStart, end: validDate(w.blockEnd) && w.blockEnd > w.blockStart ? w.blockEnd : FAR }));
 }
 const notReadyOn = (sp, d) => !USABLE.has(sp.condition) && !(validDate(sp.readyBy) && d >= sp.readyBy);
 const blockedOn = (sp, d) => blocksFor(sp.id).some(b => b.start <= d && d < b.end);
@@ -1299,7 +1307,7 @@ function workSort(a, b){
 function workRow(wi){
   const w = writable();
   return `<div class="li ${wi.status === "done" ? "done" : ""}">
-    <span class="grow"><span class="t">${esc(wi.task)}</span><br><span class="s"><span class="prio p-${esc(wi.priority || "needed")}">${esc(label(PRIOS, wi.priority || "needed"))}</span> ${num(wi.hours) ? hrs(wi.hours) : "no estimate"}${wi.who ? " · " + esc(wi.who) : ""}${validDate(wi.blockStart) && wi.status !== "done" ? ` · closes the space ${fmt(wi.blockStart)} – ${fmt(wi.blockEnd || addDays(wi.blockStart, 1))}` : ""}${wi.notes ? " · " + esc(wi.notes) : ""}</span></span>
+    <span class="grow"><span class="t">${esc(wi.task)}</span><br><span class="s"><span class="prio p-${esc(wi.priority || "needed")}">${esc(label(PRIOS, wi.priority || "needed"))}</span> ${num(wi.hours) ? hrs(wi.hours) : "no estimate"}${wi.who ? " · " + esc(wi.who) : ""}${wi.status !== "done" && workWhen(wi) ? " · " + esc(workWhen(wi)) : ""}${wi.notes ? " · " + esc(wi.notes) : ""}</span></span>
     ${w ? `<button class="btn ghost sm" data-act="edit-work" data-id="${esc(wi.id)}" aria-label="Edit ${esc(wi.task)}">Edit</button>` : ""}
     <button class="wstat ${esc(wi.status || "todo")}" data-act="cycle-work" data-id="${esc(wi.id)}" ${w ? "" : "disabled"} title="Change status">${esc(label(WSTAT, wi.status || "todo"))}</button>
   </div>`;
@@ -1446,7 +1454,7 @@ function renderCalendar(){
   for (const sp of sps){
     const sts = staysFor(sp.id).filter(s => s.start < end && (!s.end || s.end > start));
     const items = blocksForRow(sts).map(b => ({ kind: "stay", ...b }));
-    blocksFor(sp.id).filter(b => b.start < end && b.end > start).forEach(b => items.push({ kind: "blk", name: b.name, start: b.start, end: b.end, ids: [b.id] }));
+    blocksFor(sp.id).filter(b => b.start < end && b.end > start).forEach(b => items.push({ kind: "blk", name: b.name, start: b.start, end: b.end === FAR ? "" : b.end, ids: [b.id] }));
     if (!USABLE.has(sp.condition)){
       const nrEnd = validDate(sp.readyBy) ? sp.readyBy : "";
       if (!nrEnd || nrEnd > start) items.push({ kind: "nr", name: nrEnd ? `Not ready · expected ${fmt(nrEnd)}` : label(CONDITIONS, sp.condition), start: start, end: nrEnd, ids: [] });
@@ -2472,7 +2480,7 @@ function workForm(id, preset = {}){
   const sps = sortedSpaces(realSpaces());
   if (!sps.length){ toast("Add a space first."); return; }
   const at0 = sps.some(s => s.id === wi.spaceId) ? wi.spaceId : sps[0].id;
-  const hasBlock = validDate(wi.blockStart);
+  const hasBlock = closesSpace(wi), [d0, d1] = workDates(wi);
   openModal(id ? "Edit task" : "New task", `
     <label class="f"><span>Task</span><input id="w-task" value="${esc(wi.task)}" placeholder="e.g. Install window screens" maxlength="140"></label>
     <div class="f2">
@@ -2484,33 +2492,43 @@ function workForm(id, preset = {}){
       <label class="f"><span>Status</span><select id="w-status">${opt(WSTAT, wi.status)}</select></label>
       <label class="f"><span>Who</span><input id="w-who" value="${esc(wi.who)}" maxlength="60"></label>
     </div>
-    <div class="checks"><label><input type="checkbox" id="w-block" ${hasBlock ? "checked" : ""}>Nobody can stay there during this work</label></div>
-    <div class="f2" id="w-blockwrap">
-      <label class="f"><span>Closed from</span><input id="w-bstart" type="date" value="${esc(wi.blockStart || "")}"></label>
-      <label class="f"><span>Open again</span><input id="w-bend" type="date" value="${esc(wi.blockEnd || "")}"></label>
-    </div>
+    <div class="fieldset"><span>Dates <small>(optional, add them any time)</small></span>
+      <div class="f2">
+        <label class="f"><small id="w-l1">Starts</small><input id="w-bstart" type="date" value="${esc(d0 || "")}"></label>
+        <label class="f"><small id="w-l2">Finished by</small><input id="w-bend" type="date" value="${esc(d1 || "")}"></label>
+      </div>
+      <div class="checks"><label><input type="checkbox" id="w-block" ${hasBlock ? "checked" : ""}>Nobody can stay there during this work</label></div>
     <div id="w-warn"></div>
+    </div>
     <label class="f"><span>Notes</span><textarea id="w-notes" maxlength="1000" placeholder="Materials, measurements, what's holding it up">${esc(wi.notes)}</textarea></label>
-  `, footer(id ? "Save" : "Add task", id ? "delete-work" : ""), async () => {
+  `, id ? footer("Save", "delete-work") : footer("Add task").replace('<button class="btn primary"', '<button class="btn" type="button" data-act="work-more">Add another</button><button class="btn primary"'), async () => {
+    const more = S.workMore; S.workMore = false;
     const task = fv("w-task");
     if (!task){ toast("Describe the task."); $("#w-task").focus(); return false; }
     const blk = document.getElementById("w-block").checked, bs = fv("w-bstart"), be = fv("w-bend");
-    if (blk && !validDate(bs)){ toast("Pick when the space closes for this work."); return false; }
-    if (blk && validDate(be) && be <= bs){ toast("It has to open again after it closes."); return false; }
+    const from = validDate(bs) ? bs : "", to = validDate(be) ? be : "";
+    if (from && to && (blk ? to <= from : to < from)){ toast(blk ? "It has to open again after it closes." : "It can't be finished before it starts."); return false; }
     const live = id ? D().work.find(x => x.id === id) : {};
     if (id && !live){ toast("This task was deleted in the meantime."); return; }
     const body = { ...live, id: id || newId("work"), task, spaceId: fv("w-space"), hours: Math.max(0, num(fv("w-hours"))),
       priority: fv("w-prio"), status: fv("w-status"), who: fv("w-who"), notes: fv("w-notes"),
-      blockStart: blk ? bs : "", blockEnd: blk ? (validDate(be) ? be : addDays(bs, Math.max(1, Math.ceil(num(fv("w-hours")) / 8)))) : "" };
+      planStart: from, planEnd: to, closes: blk ? "yes" : "", blockStart: blk ? from : "", blockEnd: blk && from ? to : "" };
     if (!(await save("work", body))) return false;
     if (!readyNudge(body, live.status)) toast(id ? "Saved" : "Task added");
+    if (more){ // ready for the next one in the same space
+      ["w-task", "w-hours", "w-notes", "w-bstart", "w-bend"].forEach(k => { $("#" + k).value = ""; }); $("#w-block").checked = false; $("#w-status").value = "todo";
+      $("#w-task").dispatchEvent(new Event("input", { bubbles: true })); $("#w-task").focus();
+      return false;
+    }
   }, () => {
     const blk = document.getElementById("w-block").checked, wsp = space(fv("w-space"));
-    $("#w-blockwrap").hidden = !blk;
-    const box = $("#w-warn"), bs = fv("w-bstart"), be = fv("w-bend") || (validDate(bs) ? addDays(bs, 1) : "");
-    if (!blk || !validDate(bs) || be <= bs){ box.innerHTML = blk ? `<small class="hint">The calendar shows the space closed for these dates. Without an end date it uses the hour estimate at 8 hours a day.</small>` : fv("w-prio") === "blocker" && fv("w-status") !== "done" && wsp && USABLE.has(wsp.condition) ? `<small class="hint">${esc(wsp.name)} still shows as free. Tick the box above to close it for this work.</small>` : ""; return; }
-    const who = fv("w-status") === "done" || be <= TODAY ? [] : inHome(wsp, bs > TODAY ? bs : TODAY, be);
-    box.innerHTML = who.length ? `<div class="warnbox">${esc(joinNames(who))} ${who.length === 1 ? "is" : "are"} booked there during those dates. Move them first: open the stay and pick another space, or use Find room on the calendar.</div>` : `<small class="hint">Nobody is booked there during those dates.</small>`;
+    $("#w-l1").textContent = blk ? "Closed from" : "Starts"; $("#w-l2").textContent = blk ? "Open again" : "Finished by";
+    const box = $("#w-warn"), from = validDate(fv("w-bstart")) ? fv("w-bstart") : "", to = validDate(fv("w-bend")) ? fv("w-bend") : "", hint = t => `<small class="hint">${t}</small>`;
+    if (!blk){ box.innerHTML = fv("w-prio") === "blocker" && fv("w-status") !== "done" && wsp && USABLE.has(wsp.condition) ? hint(`${esc(wsp.name)} still shows as free. Tick the box above to close it for this work.`) : ""; return; }
+    if (!from){ box.innerHTML = hint("The space stays open until you add the date it closes from."); return; }
+    if (to && to <= from){ box.innerHTML = hint("It has to open again after it closes."); return; }
+    const who = fv("w-status") === "done" || (to && to <= TODAY) ? [] : inHome(wsp, from > TODAY ? from : TODAY, to || FAR);
+    box.innerHTML = (to ? "" : hint(`Closed from ${fmt(from)} until the task is marked done or you add a date.`)) + (who.length ? `<div class="warnbox">${esc(joinNames(who))} ${who.length === 1 ? "is" : "are"} booked there ${to ? "during those dates" : "after that"}. Move them first: open the stay and pick another space, or use Find room on the calendar.</div>` : to ? hint("Nobody is booked there during those dates.") : "");
   });
   S.modalCtx = { id };
 }
@@ -2741,7 +2759,8 @@ document.addEventListener("click", async e => {
     case "edit-public": publicForm(); break;
     case "close-modal": closeModal(); break;
     case "merge-person": mergePerson(personById(id), personById(a.dataset.into)); break;
-    case "modal-save": doSubmit(); break;
+    case "work-more": S.workMore = true; doSubmit(); break;
+    case "modal-save": S.workMore = false; doSubmit(); break;
     case "delete-space": askDeleteSpace(S.modalCtx.id); break;
     case "delete-stay": askDeleteStay(S.modalCtx.id); break;
     case "delete-event": askDeleteEvent(S.modalCtx.id); break;
@@ -2856,7 +2875,7 @@ function makeDemo(){
   setView("calendar", true); renderAll(); }
 // What people type straight into the sheet is made usable: dates in other formats, a missing "Needs a space" row
 function tidy(d){
-  const o = { ...d, stays: (d.stays || []).map(x => ({ ...x, start: isoDate(x.start), end: isoDate(x.end) })), work: (d.work || []).map(x => ({ ...x, blockStart: isoDate(x.blockStart), blockEnd: isoDate(x.blockEnd) })),
+  const o = { ...d, stays: (d.stays || []).map(x => ({ ...x, start: isoDate(x.start), end: isoDate(x.end) })), work: (d.work || []).map(x => ({ ...x, blockStart: isoDate(x.blockStart), blockEnd: isoDate(x.blockEnd), planStart: isoDate(x.planStart), planEnd: isoDate(x.planEnd) })),
     events: (d.events || []).map(x => ({ ...x, start: isoDate(x.start), last: isoDate(x.last) })), spaces: (d.spaces || []).map(x => ({ ...x, readyBy: isoDate(x.readyBy) })) };
   if (!S.visit && o.spaces.length && !o.spaces.some(sp => isHold(sp) && !isGone(sp))) o.spaces.push({ id: "unassigned", name: "Needs a space", order: -1, condition: "ready", idealOcc: 0, maxOcc: 0, holding: true, virtual: true });
   return o;
