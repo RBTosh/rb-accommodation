@@ -2765,10 +2765,16 @@ function writeCache(k, data){ try { localStorage.setItem(k, JSON.stringify({ at:
 function clearCaches(){ try { localStorage.removeItem(CACHE_TEAM); localStorage.removeItem(CACHE_PUB); } catch {} }
 const clock = t => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "a moment ago" : m < 60 ? `${m} min ago` : m < 1440 ? `at ${clock(t)}` : new Date(t).toLocaleDateString([], { month: "short", day: "numeric" }) + " " + clock(t); };
-async function gasCall(body){
+async function gasCall(body, again){
   const r = await fetch(S.api, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(body) });
   if (!r.ok) throw { code: "unavailable", message: "HTTP " + r.status };
-  return r.json();
+  const o = await r.json();
+  // Now and then Google answers with the script's greeting instead of doing what was asked. That is not an answer: ask once more, then give up.
+  if (!o || typeof o !== "object" || o.app){
+    if (again) throw { code: "unavailable", message: "Not an answer" };
+    await new Promise(z => setTimeout(z, 1500)); return gasCall(body, true);
+  }
+  return o;
 }
 function authLost(){
   lsSet("rb-token", ""); S.token = ""; S.canWrite = false; clearCaches();
@@ -2777,7 +2783,7 @@ function authLost(){
 const OUTBOX = "rb-outbox-v1", COLLS = ["spaces","stays","work","events","people","attend","settings"];
 function gasDb(){
   const cached = readCache(CACHE_TEAM), blank = { spaces: [], stays: [], work: [], events: [], people: [], attend: [], settings: [] };
-  let data = cached ? { ...blank, ...cached.data } : blank, ready = !!cached, seen = "", edits = 0, busy = false, tries = 0, timer = 0, api = 0;
+  let data = cached ? { ...blank, ...cached.data } : blank, ready = !!cached, seen = "", edits = 0, busy = false, tries = 0, timer = 0, api = 0, hollow = 0;
   // changes not yet confirmed by the sheet; kept on this device so a dropped connection or a closed tab doesn't lose them
   let outbox = []; try { const o = JSON.parse(lsGet(OUTBOX) || "null"); if (o && Date.now() - o.at < 86400000 && Array.isArray(o.ops)) outbox = o.ops; } catch {}
   const subs = [];
@@ -2791,6 +2797,10 @@ function gasDb(){
     const mark = edits, r = await gasCall({ action: "all", token: S.token });
     if (r.error === "auth") return authLost();
     if (r.error) throw r;
+    // never let a reply with nothing in it wipe a list we already have; other lists may only go empty if a second reply agrees
+    const gone = k => (data[k] || []).length > 2 && !(r[k] || []).length;
+    if (!Array.isArray(r.spaces) || !Array.isArray(r.stays) || gone("spaces") || (COLLS.some(gone) && !hollow++)) throw { code: "unavailable", message: "Empty reply" };
+    hollow = 0;
     if (mark !== edits || outbox.length) return; // something changed here while this was on its way, so it's already out of date
     api = Number(r.v) || 0; S.peopleOk = Array.isArray(r.people); S.attendOk = Array.isArray(r.attend);
     const next = {}; COLLS.forEach(k => { next[k] = r[k] || []; });
@@ -2893,7 +2903,7 @@ async function hostedBoot(cfg){
     const slow = c ? 0 : setTimeout(() => { $("#pubBody").innerHTML = waitPanel("slow"); }, SLOW_MS);
     let data; try { data = await gasCall({ action: "public" }); } catch {}
     clearTimeout(slow);
-    if (!data || data.error){ if (!c) $("#pubBody").innerHTML = waitPanel("failed", "page-again"); return; }
+    if (!data || data.error || !Array.isArray(data.spaces)){ if (!c) $("#pubBody").innerHTML = waitPanel("failed", "page-again"); return; }
     writeCache(CACHE_PUB, data); show(data); return;
   }
   S.token = lsGet("rb-token") || "";
