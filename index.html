@@ -214,6 +214,18 @@ body.first-load .view{display:none!important}
 /* calendar */
 .cal-frame{background:var(--surface);border-radius:var(--r);box-shadow:var(--shadow-sm);overflow-x:auto;overflow-y:hidden;position:relative}
 .cal{position:relative;min-width:max-content}
+/* Computers: the dates and one scroll bar stay in sight above the calendar. Phones swipe, and don't get this. */
+.cal-wrap{min-width:0}.cal-top{display:none}
+@media (min-width:721px) and (hover:hover) and (pointer:fine){
+  .cal-top{display:block;position:sticky;top:var(--toph,0px);z-index:6;background:var(--surface);border-radius:var(--r) var(--r) 0 0;border-bottom:1px solid var(--line)}
+  .ct-days{overflow:hidden;border-radius:inherit}.ct-days .cal-row{border-top:0}
+  .ct-bar{position:relative;height:16px;margin:0 8px 0 calc(168px + 8px);cursor:pointer;touch-action:none}
+  .ct-bar::before{content:"";position:absolute;inset:5px 0;border-radius:99px;background:var(--sunk)}
+  .ct-thumb{position:absolute;top:5px;height:6px;border-radius:99px;background:var(--ink-3);cursor:grab;transition:background .15s}
+  .ct-bar:hover .ct-thumb{background:var(--brand)}.ct-bar.on .ct-thumb{background:var(--brand);cursor:grabbing}
+  .cal-wrap .cal-frame{border-radius:0 0 var(--r) var(--r);scrollbar-width:none}.cal-wrap .cal-frame::-webkit-scrollbar{display:none}
+  .cal-frame .cal-headrow{display:none}.cal-frame .cal-headrow + .cal-row{border-top:0}
+}
 .cal-row{display:flex;border-top:1px solid var(--line);min-height:46px}
 .cal-row:first-child{border-top:0}
 .cal-name{position:sticky;left:0;z-index:3;width:168px;flex:none;background:var(--surface);border-right:1px solid var(--line);padding:6px 14px;display:flex;flex-direction:column;justify-content:center;text-align:left;border-top:0;border-bottom:0;border-left:0}
@@ -278,6 +290,10 @@ body.is-dragging,body.is-dragging *{cursor:grabbing!important;user-select:none;-
 .fits{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:14.5px}
 .fitchip{border:1px solid var(--ok);color:var(--ok);background:var(--ok-soft);border-radius:999px;padding:4px 12px;font-size:14px;font-weight:500}
 .fitchip.part{border-color:var(--warn);color:var(--warn);background:var(--warn-soft)}
+.asks:empty{display:none}.asks{display:grid;gap:10px}
+.askwho{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:14px;border-radius:var(--r-sm);background:var(--warn-soft)}
+.askwho b{font-weight:600}.askwho>small{color:var(--ink-2)}
+.askwho .btn{justify-content:flex-start;text-align:left;flex-wrap:wrap;gap:2px 8px;height:auto;min-height:44px;background:var(--surface)}.askwho .btn small{color:var(--ink-2);font-weight:400}
 .fitchip:hover{filter:brightness(.96)}
 .lg-free{width:18px;height:10px;border-radius:2px;background:color-mix(in srgb,var(--ok) 15%,transparent);box-shadow:inset 0 0 0 1px var(--ok)}
 .lg-room{width:18px;height:10px;border-radius:2px;background:color-mix(in srgb,var(--ok) 6%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ok) 45%,transparent)}
@@ -616,7 +632,10 @@ details.pastlist .list{background:var(--sunk);box-shadow:none}
       </div>
     </div>
     <div class="weekline" id="weekLine" hidden></div>
-    <div class="cal-frame" id="calFrame"></div>
+    <div class="cal-wrap">
+      <div class="cal-top" id="calTop"><div class="ct-days"></div><div class="ct-bar" aria-hidden="true"><div class="ct-thumb"></div></div></div>
+      <div class="cal-frame" id="calFrame"></div>
+    </div>
     <p class="hint" style="margin:0" id="calHint"></p>
     <div class="finder">
       <div class="row"><h3>Find room</h3>
@@ -933,6 +952,67 @@ const eventById = id => (D().events || []).find(e => e.id === id);
 function likeName(name, skipId){
   const w = norm(name).split(" ").filter(Boolean); if (!w.length) return [];
   return PX().list.filter(p => { if (p.id === skipId || norm(p.name) === norm(name)) return false; const v = norm(p.name).split(" "); const [a, b] = w.length <= v.length ? [w, v] : [v, w]; return a.length < b.length && a.every((x, i) => b.includes(x) && (i || b[0] === x)); });
+}
+// Letters to change to get from one word to the other
+function lettersApart(a, b){
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++){ const next = [i]; for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); row = next; }
+  return row[b.length];
+}
+// The same name spelled a little differently, like Ana and Anna
+function soundsLike(a, b){
+  const v = norm(a).split(" "), w = norm(b).split(" "), x = v[0], y = w[0], m = Math.min(x.length, y.length);
+  if (x === y || x[0] !== y[0] || m < 4 || /['’]s$/.test(x + "") || /['’]s$/.test(y + "")) return false;
+  if (v.length > 1 && w.length > 1 && v.slice(1).join(" ") !== w.slice(1).join(" ")) return false;
+  return lettersApart(x, y) <= (m >= 6 ? 2 : 1);
+}
+/* A typed name that could be someone already here: ask, instead of deciding. Answers last as long as the form is open. */
+let WHO = { yes: new Set(), no: new Set() };
+function whoState(name){
+  const exact = findPerson(name);
+  if (exact && WHO.yes.has(exact.id)) return { ok: true };
+  if (exact && WHO.no.has(exact.id)) return { exact, rename: true };
+  const near = [...likeName(name), ...PX().list.filter(p => soundsLike(p.name, name))].filter((p, i, l) => !WHO.no.has(p.id) && p !== exact && l.indexOf(p) === i).slice(0, 4);
+  return exact || near.length ? { exact, list: [exact, ...near].filter(Boolean) } : { ok: true };
+}
+function whoLine(p){
+  const sts = PX().staysOf(p), x = sts.find(o => isHomeStay(o) && (!o.end || o.end > TODAY)) || sts.find(o => covers(o, TODAY)) || sts.find(o => o.start > TODAY), last = sts[sts.length - 1];
+  return `${label(TYPES, typeOf(p))}, ${x ? `${spName(x)}${x.start > TODAY ? ` from ${fmtY(x.start)}` : ""}` : last ? `left ${fmtY(last.end)}` : "no stay booked"}`;
+}
+function whoAsk(box, names){
+  const h = names.filter((n, i) => n && names.findIndex(m => norm(m) === norm(n)) === i).map(n => {
+    const q = whoState(n); if (q.ok) return "";
+    const btn = (id, html) => `<button type="button" class="btn sm" data-act="who-is" data-name="${esc(n)}" data-id="${esc(id)}">${html}</button>`;
+    if (q.rename) return `<div class="askwho"><b>Give the new ${esc(n)} a last name or initial</b><small>There's already a ${esc(q.exact.name)} (${esc(whoLine(q.exact))}), and two people can't have exactly the same name.</small>${btn(q.exact.id, "It's the same person after all")}</div>`;
+    return `<div class="askwho"><b>${q.exact ? `There's already a ${esc(q.exact.name)}. Same person?` : `Is ${esc(n)} someone who's already here?`}</b>${q.list.map(p => btn(p.id, `Yes, ${esc(p.name)}<small>${esc(whoLine(p))}</small>`)).join("")}${btn("", "No, someone new")}</div>`;
+  }).join("");
+  if (box && box.innerHTML !== h) box.innerHTML = h;
+  return !h;
+}
+// Before saving: every such question has to be answered
+function whoAnswered(box, names){
+  if (whoAsk(box, names)) return true;
+  const q = names.map(whoState).find(x => !x.ok);
+  toast(q.rename ? `Add a last name or initial for the new ${q.exact.name}.` : "Answer the question about the name first.");
+  box.scrollIntoView({ block: "center" });
+  return false;
+}
+function whoPick(name, id){
+  const q = whoState(name), p = id ? personById(id) : null, inputs = [...document.querySelectorAll("#st-name,#pp-name,.rf-name")];
+  const el = inputs.find(e => e.classList.contains("rf-name") ? norm(e.value) === norm(name) : true); if (!el) return;
+  if (p){
+    WHO.yes.add(p.id); WHO.no.delete(p.id);
+    if (el.id === "pp-name"){
+      const rest = splitNames(el.value).filter(x => norm(x) !== norm(name));
+      if (!rest.length){ closeModal(); openPerson(p.id); return; }
+      el.value = joinNames(rest); toast(`${p.name} is already in People.`);
+    } else el.value = el.id === "st-name" && !S.modalCtx.id ? joinNames(splitNames(el.value).map(x => norm(x) === norm(name) ? p.name : x)) : p.name;
+  } else {
+    (q.list || []).forEach(x => WHO.no.add(x.id));
+    if (q.exact && norm(el.value) === norm(name)) el.value = el.value.trim() + " ";
+    if (q.exact){ el.focus(); try { el.setSelectionRange(el.value.length, el.value.length); } catch {} }
+  }
+  el.dispatchEvent(new Event("input", { bubbles: true }));
 }
 const trunc = (s, n) => { s = String(s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s; };
 function linkify(t){
@@ -1411,12 +1491,34 @@ function renderCalendar(){
   }
   const keep = S.scrollToDate ? null : frame.scrollLeft;
   frame.style.setProperty("--namew", NAME_W() + "px");
+  const head = `<div class="cal-row cal-headrow"><div class="cal-name"><span class="label">Space</span></div><div class="cal-days ${cw >= 12 ? "" : "slim"}" style="width:${W}px">${months}${dayCells}</div></div>`;
   frame.innerHTML = `<div class="cal">
-    <div class="cal-row cal-headrow"><div class="cal-name"><span class="label">Space</span></div><div class="cal-days ${cw >= 12 ? "" : "slim"}" style="width:${W}px">${months}${dayCells}</div></div>
+    ${head}
     ${evRow}
     ${rows}</div>`;
+  $("#calTop .ct-days").innerHTML = `<div class="cal">${head}</div>`;
   if (S.scrollToDate){ frame.scrollLeft = Math.max(0, x(S.scrollToDate) - 3 * cw - 8); S.scrollToDate = null; }
   else frame.scrollLeft = keep;
+  calBar();
+}
+// The scroll bar and dates above the calendar (computers only) follow the calendar, and the other way around
+function calBar(){
+  const top = $("#calTop"), fr = $("#calFrame"); if (!top.offsetParent) return;
+  const hd = $(".top"), bar = top.querySelector(".ct-bar"), th = bar.firstElementChild, room = fr.scrollWidth - fr.clientWidth;
+  document.documentElement.style.setProperty("--toph", (getComputedStyle(hd).position === "sticky" ? hd.offsetHeight : 0) + "px");
+  bar.style.visibility = room > 1 ? "" : "hidden";
+  const w = Math.max(44, bar.clientWidth * fr.clientWidth / fr.scrollWidth);
+  th.style.width = w + "px"; th.style.left = (bar.clientWidth - w) * (room > 1 ? fr.scrollLeft / room : 0) + "px";
+  top.querySelector(".ct-days").scrollLeft = fr.scrollLeft;
+}
+{
+  const fr = $("#calFrame"), top = $("#calTop"), bar = top.querySelector(".ct-bar"), th = bar.firstElementChild; let grab = null;
+  const to = x => { const b = bar.getBoundingClientRect(), span = b.width - th.offsetWidth; if (span > 0) fr.scrollLeft = (x - b.left - grab) / span * (fr.scrollWidth - fr.clientWidth); };
+  fr.addEventListener("scroll", calBar, { passive: true });
+  bar.addEventListener("pointerdown", e => { if (e.button) return; e.preventDefault(); const t = th.getBoundingClientRect(); grab = e.clientX >= t.left && e.clientX <= t.right ? e.clientX - t.left : t.width / 2; bar.setPointerCapture(e.pointerId); bar.classList.add("on"); to(e.clientX); });
+  bar.addEventListener("pointermove", e => { if (grab !== null) to(e.clientX); });
+  ["pointerup", "pointercancel"].forEach(k => bar.addEventListener(k, () => { grab = null; bar.classList.remove("on"); }));
+  top.addEventListener("wheel", e => { const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.shiftKey ? e.deltaY : 0; if (d){ fr.scrollLeft += d; e.preventDefault(); } }, { passive: false });
 }
 
 /* ---------- drag to move / extend (mouse) ---------- */
@@ -1574,12 +1676,6 @@ function rosterOf(ev){
   return activeStays().filter(x => x.start < to && (!x.end || x.end > ev.start)).map(x => personOfStay(x)).filter(p => p && typeOf(p) === "workshop" && !seen.has(p.id) && seen.add(p.id))
     .map(p => ({ id: "auto:" + p.id, eventId: ev.id, personId: p.id, name: p.name, role: "participant" }));
 }
-// A name typed loosely: "Ana" finds Ana Lee when she is the only one
-function findPersonLoose(name){
-  const exact = findPerson(name); if (exact) return exact;
-  const hits = likeName(name).filter(p => norm(p.name).startsWith(norm(name) + " "));
-  return hits.length === 1 ? hits[0] : null;
-}
 const rosterPerson = r => r.personId ? personById(r.personId) || findPerson(r.name) : findPerson(r.name);
 function eventInfo(ev){
   const from = ev.start, to = evEnd(ev), n = diff(from, to);
@@ -1688,15 +1784,16 @@ function rosterForm(evId){
   $("#peopleNames").innerHTML = PX().list.map(p => `<option value="${esc(p.name)}"></option>`).join("");
   const order = { instructor: 0, participant: 1, support: 2 };
   S.rf.sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9) || a.name.localeCompare(b.name));
-  openModal(`Roles at ${ev.name}`, `<div id="rf-list" class="rf-list"></div>
+  openModal(`Roles at ${ev.name}`, `<div id="rf-list" class="rf-list"></div><div id="rf-like" class="asks"></div>
     <button type="button" class="btn sm plus" data-act="rf-add" style="align-self:flex-start">Someone</button>
     <small class="hint">Pick a name from People, or type a new one and they're added there too. Where they sleep comes from their stays.</small>`,
     footer("Save"), async () => {
       if (!peopleWritable()){ toast(SCRIPT_MSG, 7000); return false; }
+      if (!whoAnswered($("#rf-like"), rfAsked())) return false;
       const ops = [], used = new Map(), made = new Map();
       for (const r of S.rf.filter(r => r.name.trim())){
         const typed = r.name.trim();
-        let p = findPersonLoose(typed) || made.get(norm(typed));
+        let p = findPerson(typed) || made.get(norm(typed));
         if (!p || p.virtual){
           const v = p; p = { id: newId("people"), name: v ? v.name : typed, type: v ? typeOf(v) : r.role === "support" ? "shortterm" : "workshop", status: "confirmed", description: "", contact: "", arrival: "", when: "" };
           made.set(norm(typed), p); ops.push({ coll: "people", doc: p });
@@ -1711,14 +1808,17 @@ function rosterForm(evId){
       (S.rfGone || []).forEach(id => ops.push({ coll: "attend", id, del: true }));
       if (ops.length && !(await applyOps(ops))) return false;
       S.rf = null; S.rfGone = null; toast("Saved");
-    });
+    }, () => whoAsk($("#rf-like"), rfAsked()));
   S.rfGone = [];
   renderRoster();
   S.modalCtx = { id: evId };
 }
+// Names typed or changed in the list, not the ones that were already on it
+const rfAsked = () => [...document.querySelectorAll(".rf-name")].map(e => { const o = (S.rf[Number(e.dataset.k)] || {}).orig; return o && norm(o.name) === norm(e.value) ? "" : e.value.trim(); }).filter(Boolean);
 function renderRoster(){
   const el = $("#rf-list"); if (!el || !S.rf) return;
   el.innerHTML = S.rf.map((r, k) => `<div class="rrow"><input class="rf-name" data-k="${k}" list="peopleNames" value="${esc(r.name)}" placeholder="Name" autocomplete="off" aria-label="Name"><select class="rf-role" data-k="${k}" aria-label="Role">${opt(ROLES, r.role)}</select><button type="button" class="btn ghost sm" data-act="rf-del" data-k="${k}" aria-label="Remove">×</button></div>`).join("");
+  whoAsk($("#rf-like"), rfAsked());
 }
 // A workshop booking that overlaps an event puts the person on its list as participating. evId: booked from that event's page.
 function rosterOps(person, type, start, end, evId){
@@ -1731,7 +1831,7 @@ function rosterOps(person, type, start, end, evId){
 /* ---------- modals ---------- */
 let modalSubmit = null, modalBusy = false;
 function openModal(title, bodyHtml, footHtml, onSubmit, onInput){
-  modalSubmit = onSubmit; modalBusy = false;
+  modalSubmit = onSubmit; modalBusy = false; WHO = { yes: new Set(), no: new Set() };
   $("#modalRoot").innerHTML = `<div class="modal"><div class="scrim" data-act="close-modal"></div>
     <div class="dialog" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <header><h2>${esc(title)}</h2><button class="btn ghost sm" data-act="close-modal">Cancel</button></header>
@@ -1923,6 +2023,8 @@ function stayForm(id, preset = {}){
   const mates = id && st.party ? activeStays().filter(x => x.party === st.party && x.id !== st.id && x.spaceId === st0.spaceId && x.start === st.start && (x.end || "") === (st.end || "")) : [];
   const evFrom = preset.evId ? eventById(preset.evId) : null;
   let typeTouched = false;
+  const asked = f => f.names.filter(nm => !(p0 && norm(p0.name) === norm(nm))); // names that weren't already on this stay
+  const keepsRes = p => !!p && typeOf(p) === "resident"; // booking a resident somewhere doesn't make them something else
   $("#peopleNames").innerHTML = PX().list.map(p => `<option value="${esc(p.name)}"></option>`).join("");
   // Everything the form means right now: used for the warnings and for saving, so they always agree
   const read = () => {
@@ -1948,7 +2050,7 @@ function stayForm(id, preset = {}){
   };
   openModal(id ? "Edit stay" : "New stay", `
     <label class="f"><span>Who</span><input id="st-name" list="peopleNames" value="${esc(name0)}" placeholder="${id ? "Name" : "Name, or several: Ana and Leo"}" maxlength="120" autocomplete="off"><small class="sub" id="st-who"></small></label>
-    <div id="st-like" class="fits"></div>
+    <div id="st-like" class="asks"></div>
     <div class="f2">
       <label class="f"><span>Space</span><select id="st-space">${sps.map(sp => `<option value="${esc(sp.id)}"${sp.id === st.spaceId ? " selected" : ""}>${esc(sp.name)}</option>`).join("")}</select></label>
       <label class="f"><span>Type</span><select id="st-type">${opt(TYPES, type0)}</select></label>
@@ -1973,6 +2075,7 @@ function stayForm(id, preset = {}){
   `, footer(id ? "Save" : "Book", id ? "delete-stay" : ""), async () => {
     const f = read(), type = fv("st-type"), status = fv("st-status"), notes = fv("st-notes"), approx = ticked("st-rough") ? "yes" : "";
     if (!f.names.length){ toast("Add who is staying."); $("#st-name").focus(); return false; }
+    if (!whoAnswered($("#st-like"), asked(f))) return false;
     if (!validDate(f.start)){ toast("Pick an arrival date."); return false; }
     if (!f.okDates){ toast("Leaving has to be after arriving."); return false; }
     if (f.moving && (!validDate(f.mf) || f.mf < f.start || (f.end && f.mf >= f.end))){ toast("Pick a moving date between arriving and leaving."); return false; }
@@ -1982,7 +2085,7 @@ function stayForm(id, preset = {}){
     const dup = f.around.find(a => a.inside);
     if (dup){ toast(`${dup.p.name} already has ${spName(dup.o)} on all of those nights.`, 5000); return false; }
     const ops = [], ahead = !f.end || f.end > TODAY, hc = f.names.length === 1 ? Math.max(1, Math.round(num(fv("st-hc"), 1))) : 1;
-    const who = f.names.map((nm, k) => personFor(nm, type, { p0: f.found[k], setType: !f.found[k] || (typeTouched && f.names.length === 1), dated: ahead }));
+    const who = f.names.map((nm, k) => personFor(nm, type, { p0: f.found[k], setType: !f.found[k] || (typeTouched && f.names.length === 1 && !keepsRes(f.found[k])), dated: ahead }));
     who.forEach(w => ops.push(...w.ops));
     // adjust the same people's other stays
     if (f.fix) f.around.forEach(a => (a.ops || []).forEach(o => ops.push(o.doc ? { ...o, doc: { ...o.doc, ...(ops.find(q => q.coll === "stays" && q.doc && q.doc.id === o.doc.id) ? { personId: ops.find(q => q.coll === "stays" && q.doc && q.doc.id === o.doc.id).doc.personId } : {}) } } : o)));
@@ -2005,7 +2108,7 @@ function stayForm(id, preset = {}){
       }
       else ops.push({ coll: "stays", doc: d });
     });
-    base.forEach((d, k) => ops.push(...rosterOps(who[k].p, d.category, f.start, f.end, preset.evId)));
+    base.forEach((d, k) => ops.push(...rosterOps(who[k].p, typeTouched && who.length === 1 ? type : d.category, f.start, f.end, preset.evId)));
     const nm = joinNames(all.map(d => d.name)), many = all.length > 1, to = f.sp ? f.sp.name : "Needs a space";
     const msg = !id ? `Booked ${nm}` : split ? `${nm} ${many ? "move" : "moves"} to ${to} on ${fmt(f.mf)}` : f.spId !== st.spaceId ? `${nm} moved to ${to}` : "Stay updated";
     if (!(await applyOps(ops, { msg, undo: true }))) return false;
@@ -2018,10 +2121,10 @@ function stayForm(id, preset = {}){
     $("#st-who").textContent = [
       f.names.length > 1 ? `Books ${joinNames(f.names)} together, sharing the space.` : "",
       reassign ? `Gives this stay to ${f.found[0] ? f.found[0].name : "a new person, " + f.names[0]}. To correct ${p0.name}'s name, edit ${p0.name} in People.` : f.fresh.length ? `New to People${f.names.length > f.fresh.length || f.fresh.length > 1 ? `: ${joinNames(f.fresh)}` : ""}, as ${typeNow}.` : "",
+      typeTouched && f.names.length === 1 && keepsRes(f.found[0]) && fv("st-type") !== "resident" ? `${f.found[0].name} stays listed as a resident.` : "",
       evFrom && f.names.length && !f.found.every(p => p && rolesOf(p).some(r => r.eventId === evFrom.id)) ? `Also added to ${evFrom.name}.` : "",
     ].filter(Boolean).join(" ");
-    const like = f.fresh.flatMap(nm => likeName(nm).slice(0, 3).map(p => [nm, p]));
-    $("#st-like").innerHTML = like.length ? `<span class="hint">Did you mean</span>` + like.map(([nm, p]) => `<button type="button" class="fitchip" data-act="pick-name" data-from="${esc(nm)}" data-to="${esc(p.name)}">${esc(p.name)}</button>`).join("") : "";
+    whoAsk($("#st-like"), asked(f));
     $("#st-hcwrap").style.visibility = f.names.length > 1 ? "hidden" : "";
     $("#st-movewrap").hidden = !f.moving;
     const box = $("#st-warn"), fits = $("#st-fits"), shareW = $("#st-sharewrap"), fixW = $("#st-fixwrap");
@@ -2067,6 +2170,7 @@ function personForm(pid){
   const sts = pid ? PX().staysOf(p) : [], ahead = sts.filter(x => !x.end || x.end > TODAY), held = ahead.filter(x => x.status === "hold"), sps = sortedSpaces(), hold = holdSpace();
   openModal(pid ? "Edit person" : "New person", `
     <label class="f"><span>Name</span><input id="pp-name" value="${esc(p.name)}" placeholder="${pid ? "Name" : "Name, or several: Ana and Leo"}" maxlength="${pid ? 80 : 160}"><small class="sub" id="pp-who"></small></label>
+    <div id="pp-like" class="asks"></div>
     <div class="f2">
       <label class="f"><span>Type</span><select id="pp-type">${opt(TYPES, typeOf(p))}</select></label>
       <label class="f"><span>Status</span><select id="pp-status">${opt(PSTATUS.filter(s => s[0] !== "coming" || !ahead.length), PSTATUS.some(s => s[0] === p.status) && !(p.status === "coming" && ahead.length) ? p.status : "confirmed")}</select></label>
@@ -2090,6 +2194,7 @@ function personForm(pid){
     if (!peopleWritable()){ toast(SCRIPT_MSG, 7000); return false; }
     const start = fv("pp-start"), end = fv("pp-end"), dated = validDate(start), type = fv("pp-type");
     if (end && (!dated || end <= start)){ toast(dated ? "Leaving has to be after arriving." : "Add the arrival date too."); return false; }
+    if (!pid && !whoAnswered($("#pp-like"), names)) return false;
     const dup = names.map(findPerson).find(d => d && d.id !== p.id);
     if (!pid && dup){ toast(`${dup.name} is already in People.`); return false; }
     if (pid && dup && !dup.virtual && !p.virtual){ mergePerson(p, dup); return false; }
@@ -2118,6 +2223,7 @@ function personForm(pid){
     if (!(await applyOps(ops, { msg: pid ? "Saved" : dated ? `${nm} added to the calendar` : `${nm} added`, undo: !pid }))) return false;
   }, () => {
     const names = pid ? [] : splitNames(fv("pp-name")), w = $("#pp-heldwrap");
+    whoAsk($("#pp-like"), names);
     $("#pp-who").textContent = names.length > 1 ? `Adds ${names.length} people: ${joinNames(names)}.` : "";
     if (w) w.hidden = !(p.status === "deciding" && fv("pp-status") === "confirmed");
     const s = $("#pp-start"); if (!s) return;
@@ -2652,7 +2758,7 @@ document.addEventListener("click", async e => {
     case "go-calendar": setView("calendar"); break;
     case "open-event": openEvent(id); break;
     case "event-book": { const ev = (D().events || []).find(x => x.id === a.dataset.ev); if (ev) stayForm(null, { spaceId: id || (holdSpace() || {}).id, start: ev.start, end: addDays(ev.last, 1), category: "workshop", evId: ev.id }); break; }
-    case "pick-name": { const el = $("#st-name"); if (!el) break; const f = a.dataset.from, t = a.dataset.to; el.value = S.modalCtx.id ? t : joinNames(splitNames(el.value).map(x => norm(x) === norm(f) ? t : x)); el.dispatchEvent(new Event("input", { bubbles: true })); break; }
+    case "who-is": whoPick(a.dataset.name, a.dataset.id); break;
     case "reorder-start": startReorder(); break;
     case "reorder-cancel": S.reorder = false; S.ro = null; renderSpaces(); break;
     case "reorder-done": finishReorder(); break;
